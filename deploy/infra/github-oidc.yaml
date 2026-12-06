@@ -53,8 +53,12 @@ Resources:
               # Only the services the tutor stack uses. This account also runs other systems: keep this list
               # short, and prefer a separate AWS account for the class if that is an option.
               - Effect: Allow
-                Action: ['ec2:*', 'ecs:*', 'elasticloadbalancing:*', 'rds:*', 'sqs:*', 'logs:*', 'servicediscovery:*', 'route53:*', 'cloudfront:*', 'secretsmanager:*', 'ecr:GetAuthorizationToken', 'ecr:BatchGetImage', 'ecr:GetDownloadUrlForLayer', 'kms:DescribeKey', 'kms:CreateGrant']
+                Action: ['ec2:*', 'ecs:*', 'elasticloadbalancing:*', 'rds:*', 'sqs:*', 'logs:*', 'servicediscovery:*', 'route53:*', 'cloudfront:*', 'secretsmanager:GetRandomPassword', 'ecr:GetAuthorizationToken', 'ecr:BatchGetImage', 'ecr:GetDownloadUrlForLayer', 'kms:DescribeKey', 'kms:CreateGrant']
                 Resource: '*'
+              # Secrets: only this stack's own, never the other systems' in this account.
+              - Effect: Allow
+                Action: 'secretsmanager:*'
+                Resource: !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${StackName}*'
               - Effect: Allow
                 Action: ['iam:CreateRole', 'iam:DeleteRole', 'iam:GetRole', 'iam:PassRole', 'iam:TagRole', 'iam:UntagRole', 'iam:UpdateAssumeRolePolicy', 'iam:AttachRolePolicy', 'iam:DetachRolePolicy', 'iam:PutRolePolicy', 'iam:DeleteRolePolicy', 'iam:GetRolePolicy', 'iam:ListRolePolicies', 'iam:ListAttachedRolePolicies']
                 Resource: !Sub 'arn:aws:iam::${AWS::AccountId}:role/${StackName}-*'
@@ -88,7 +92,7 @@ Resources:
                 Action: ['ecr:BatchCheckLayerAvailability', 'ecr:InitiateLayerUpload', 'ecr:UploadLayerPart', 'ecr:CompleteLayerUpload', 'ecr:PutImage', 'ecr:BatchGetImage', 'ecr:DescribeImages']
                 Resource: !GetAtt Images.Arn
               - Effect: Allow
-                Action: ['cloudformation:CreateChangeSet', 'cloudformation:DescribeChangeSet', 'cloudformation:ExecuteChangeSet', 'cloudformation:DeleteChangeSet', 'cloudformation:DescribeStacks', 'cloudformation:DescribeStackEvents', 'cloudformation:GetTemplateSummary']
+                Action: ['cloudformation:CreateChangeSet', 'cloudformation:DescribeChangeSet', 'cloudformation:ExecuteChangeSet', 'cloudformation:DeleteChangeSet', 'cloudformation:DescribeStacks', 'cloudformation:DescribeStackEvents', 'cloudformation:GetTemplateSummary', 'cloudformation:DeleteStack']
                 Resource: !Sub 'arn:aws:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${StackName}/*'
               - Effect: Allow
                 Action: iam:PassRole

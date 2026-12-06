@@ -14,9 +14,10 @@ Parameters:
   OpenAiSecretArn:
     Type: String
     Description: Secrets Manager secret holding the provider API key (plain string).
-  StudentKeySecretArn:
+  StudentKeySha256:
     Type: String
-    Description: Secrets Manager secret holding the shared student API key (plain string).
+    AllowedPattern: '^[0-9a-f]{64}$'
+    Description: SHA-256 (hex) of the shared student key. The key itself is not stored in AWS.
   StsKeysSecretArn:
     Type: String
     Description: Secrets Manager secret with JSON keys "private" and "public" (base64 PEM, Ed25519) for the token service.
@@ -157,7 +158,7 @@ Resources:
       StorageEncrypted: true
       DBName: tutor
       MasterUsername: tutor
-      ManageMasterUserPassword: true
+      MasterUserPassword: !Sub '{{resolve:secretsmanager:${DbSecret}:SecretString:password}}'
       PubliclyAccessible: false
       DBSubnetGroupName: !Ref DbSubnets
       VPCSecurityGroups: [!Ref DbSg]
@@ -170,6 +171,12 @@ Resources:
       VisibilityTimeout: 60
       MessageRetentionPeriod: 3600
       SqsManagedSseEnabled: true
+  # Not rotated: containers read the password once at start, so a rotating secret would lock them out.
+  DbSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Description: Postgres master password for the tutor database
+      GenerateSecretString: { SecretStringTemplate: '{"username":"tutor"}', GenerateStringKey: password, PasswordLength: 32, ExcludePunctuation: true }
   McpServerKey:
     Type: AWS::SecretsManager::Secret
     Properties:
@@ -202,7 +209,7 @@ Resources:
             Statement:
               - Effect: Allow
                 Action: secretsmanager:GetSecretValue
-                Resource: [!Ref OpenAiSecretArn, !Ref StudentKeySecretArn, !Ref StsKeysSecretArn, !Ref McpServerKey, !GetAtt Database.MasterUserSecret.SecretArn]
+                Resource: [!Ref OpenAiSecretArn, !Ref StsKeysSecretArn, !Ref McpServerKey, !Ref DbSecret]
   # The server gateway may create per-session queues and start or stop agent tasks, nothing wider.
   ServerRole:
     Type: AWS::IAM::Role
@@ -310,6 +317,7 @@ Resources:
             - { Name: MCP_GATEWAY_URL, Value: !Sub 'http://mcp-gateway.${AWS::StackName}.internal:8083' }
             - { Name: AGENT_MODEL, Value: !Ref AgentModel }
             - { Name: JUDGE_MODEL, Value: !Ref JudgeModel }
+            - { Name: STUDENT_API_KEY_SHA256, Value: !Ref StudentKeySha256 }
             - { Name: MAX_ACTIVE_CONTAINERS_PER_STUDENT, Value: !Ref MaxActiveContainersPerStudent }
             - !If [HasEmailList, { Name: STUDENT_EMAILS, Value: !Ref StudentEmails }, !Ref 'AWS::NoValue']
             - { Name: DB_HOST, Value: !GetAtt Database.Endpoint.Address }
@@ -317,8 +325,7 @@ Resources:
             - { Name: DB_USER, Value: tutor }
             - { Name: DATABASE_SSL, Value: require }
           Secrets:
-            - { Name: DB_PASSWORD, ValueFrom: !Sub '${Database.MasterUserSecret.SecretArn}:password::' }
-            - { Name: STUDENT_API_KEY, ValueFrom: !Ref StudentKeySecretArn }
+            - { Name: DB_PASSWORD, ValueFrom: !Sub '${DbSecret}:password::' }
             - { Name: STS_PRIVATE_KEY, ValueFrom: !Sub '${StsKeysSecretArn}:private::' }
             - { Name: STS_PUBLIC_KEY, ValueFrom: !Sub '${StsKeysSecretArn}:public::' }
           LogConfiguration:
@@ -375,7 +382,7 @@ Resources:
             - { Name: DB_USER, Value: tutor }
             - { Name: DATABASE_SSL, Value: require }
           Secrets:
-            - { Name: DB_PASSWORD, ValueFrom: !Sub '${Database.MasterUserSecret.SecretArn}:password::' }
+            - { Name: DB_PASSWORD, ValueFrom: !Sub '${DbSecret}:password::' }
             - { Name: STS_PUBLIC_KEY, ValueFrom: !Sub '${StsKeysSecretArn}:public::' }
             - { Name: MCP_SERVER_KEY, ValueFrom: !Ref McpServerKey }
           LogConfiguration:
@@ -404,7 +411,7 @@ Resources:
             - { Name: DB_USER, Value: tutor }
             - { Name: DATABASE_SSL, Value: require }
           Secrets:
-            - { Name: DB_PASSWORD, ValueFrom: !Sub '${Database.MasterUserSecret.SecretArn}:password::' }
+            - { Name: DB_PASSWORD, ValueFrom: !Sub '${DbSecret}:password::' }
             - { Name: MCP_SERVER_KEY, ValueFrom: !Ref McpServerKey }
           LogConfiguration:
             LogDriver: awslogs

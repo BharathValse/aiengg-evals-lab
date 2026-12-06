@@ -37,7 +37,8 @@ export function serve(name, handler) {
       if (!res.headersSent) send(res, status, { error: e.status ? e.message : 'Service error', code: e.code ?? (e.status ? 'error' : 'internal'), ...(e.retryable === undefined ? {} : { retryable: e.retryable }) }, headers);
     }
   });
-  server.requestTimeout = 150000; server.headersTimeout = 15000;
+  // Keep idle connections longer than the load balancer does (75 s), or it reuses one we just closed.
+  server.requestTimeout = 150000; server.headersTimeout = 15000; server.keepAliveTimeout = 80000;
   return server;
 }
 

@@ -2,9 +2,20 @@
 # A failed gate puts the previous version back.
 name: Deploy tutor to AWS
 
-# Manual start only until the one-time AWS setup exists (deploy/infra/github-oidc.yaml, secrets, repository
-# variables). Then restore the push trigger on main so every deployment runs the evals.
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'deploy/**'
+      - 'tools/decisions.mjs'
+      - 'tools/paper-search.mjs'
+      - 'tools/checks.mjs'
+      - 'tools/judge.mjs'
+      - 'prompts/tutor-deployed.txt'
+      - 'samples/sanitized-source-cards.json'
+      - 'samples/benchmark.draft.json'
+      - 'config/judge-questions.json'
+      - '.github/workflows/deploy-tutor.yml'
   workflow_dispatch:
 
 permissions:
@@ -61,16 +72,27 @@ jobs:
         id: image
         run: |
           IMAGE="${{ steps.ecr.outputs.registry }}/$STACK:${GITHUB_SHA}"
-          docker build -f deploy/Dockerfile -t "$IMAGE" .
-          docker push "$IMAGE"
+          # Image tags cannot be overwritten, so a re-run of the same commit reuses the image.
+          if aws ecr describe-images --repository-name "$STACK" --image-ids imageTag="$GITHUB_SHA" >/dev/null 2>&1; then
+            echo "Image for $GITHUB_SHA is already in ECR; reusing it."
+          else
+            docker build -f deploy/Dockerfile -t "$IMAGE" .
+            docker push "$IMAGE"
+          fi
           echo "uri=$IMAGE" >> "$GITHUB_OUTPUT"
       - name: Deploy the stack
         run: |
+          # A first creation that failed leaves a stack that cannot be updated; remove it and start clean.
+          STATUS=$(aws cloudformation describe-stacks --stack-name "$STACK" --query 'Stacks[0].StackStatus' --output text 2>/dev/null || true)
+          if [ "$STATUS" = "ROLLBACK_COMPLETE" ]; then
+            aws cloudformation delete-stack --stack-name "$STACK" --role-arn "${{ vars.AWS_CLOUDFORMATION_ROLE_ARN }}"
+            aws cloudformation wait stack-delete-complete --stack-name "$STACK"
+          fi
           PREFIX_LIST=$(aws ec2 describe-managed-prefix-lists --filters Name=prefix-list-name,Values=com.amazonaws.global.cloudfront.origin-facing --query 'PrefixLists[0].PrefixListId' --output text)
           aws cloudformation deploy --stack-name "$STACK" --template-file deploy/infra/stack.yaml \
             --capabilities CAPABILITY_IAM --role-arn "${{ vars.AWS_CLOUDFORMATION_ROLE_ARN }}" --no-fail-on-empty-changeset \
             --parameter-overrides ImageUri="${{ steps.image.outputs.uri }}" AppVersion="${GITHUB_SHA::12}" \
-              OpenAiSecretArn="${{ vars.OPENAI_SECRET_ARN }}" StudentKeySecretArn="${{ vars.STUDENT_KEY_SECRET_ARN }}" StsKeysSecretArn="${{ vars.STS_KEYS_SECRET_ARN }}" \
+              OpenAiSecretArn="${{ vars.OPENAI_SECRET_ARN }}" StudentKeySha256="${{ vars.STUDENT_KEY_SHA256 }}" StsKeysSecretArn="${{ vars.STS_KEYS_SECRET_ARN }}" \
               RegistryPublicKey="$(base64 -w0 deploy/mcp-gateway/registry.pub.pem)" CloudFrontPrefixListId="$PREFIX_LIST"
       - id: outputs
         run: echo "url=$(aws cloudformation describe-stacks --stack-name "$STACK" --query "Stacks[0].Outputs[?OutputKey=='ApiUrl'].OutputValue" --output text)" >> "$GITHUB_OUTPUT"
@@ -121,7 +143,7 @@ jobs:
   rollback:
     name: Roll back
     needs: [deploy, evals-deterministic, evals-judge]
-    if: ${{ always() && needs.deploy.result == 'success' && (needs.evals-deterministic.result == 'failure' || needs.evals-judge.result == 'failure') }}
+    if: ${{ always() && needs.deploy.result == 'success' && (needs.evals-deterministic.result != 'success' || needs.evals-judge.result != 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
