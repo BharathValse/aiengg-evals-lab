@@ -1,5 +1,6 @@
 // Native Node env loading: no provider secrets in source or browser bundles.
 import fs from 'node:fs';
+import {cohortJson} from './cohort-http.mjs';
 if(fs.existsSync('.env')){
   if(typeof process.loadEnvFile!=='function')throw new Error('Use Node 22+ for automatic .env loading');
   process.loadEnvFile('.env');
@@ -20,24 +21,14 @@ export function cohortUrl(route){
 }
 export async function cohortCall(route,payload){
   if(!process.env.COHORT_ACCESS_TOKEN)throw new Error('Run node tools/lab.mjs connect and enter the shared student API key. No browser or OpenAI key is needed.');
-  const response=await fetch(cohortUrl(route),{method:payload===undefined?'GET':'POST',headers:{Authorization:`Bearer ${process.env.COHORT_ACCESS_TOKEN}`,'Content-Type':'application/json',...(process.env.COHORT_STUDENT_EMAIL?{'X-Student-Email':process.env.COHORT_STUDENT_EMAIL}:{})},...(payload===undefined?{}:{body:JSON.stringify(payload)}),redirect:'error',signal:AbortSignal.timeout(Number(process.env.COHORT_TIMEOUT_MS??120000))});
-  if(!response.ok){
-    let data={};try{data=await response.json();}catch{}
-    const code=typeof data.code==='string'?data.code:undefined;
-    const retryable=data.retryable??(response.status===429||response.status>=500);
-    const header=response.headers.get('Retry-After');
-    const seconds=header===null?NaN:Number(header);
-    const retryAfterMs=Number.isFinite(seconds)?Math.max(0,seconds*1000):Math.max(0,Date.parse(header)-Date.now())||0;
-    throw Object.assign(new Error(`Cohort HTTP ${response.status}${code?'; '+code:''}${retryable===false?'; not retryable':''}`),{status:response.status,code,retryable,retryAfterMs});
-  }
-  let data=await response.json();
-  // The AWS deployment answers 202 while an agent container is still working; keep asking until it is done.
-  while(response.status===202&&data.poll){
-    const next=await fetch(cohortUrl(data.poll),{headers:{Authorization:`Bearer ${process.env.COHORT_ACCESS_TOKEN}`,...(process.env.COHORT_STUDENT_EMAIL?{'X-Student-Email':process.env.COHORT_STUDENT_EMAIL}:{})},redirect:'error',signal:AbortSignal.timeout(60000)});
-    const body=await next.json().catch(()=>({}));
-    if(next.status===200)return body;
-    if(next.status!==202)throw Object.assign(new Error(`Cohort HTTP ${next.status}${body.code?'; '+body.code:''}`),{status:next.status,code:body.code,retryable:body.retryable??next.status>=500,retryAfterMs:0});
-    data=body;
+  const headers={Authorization:`Bearer ${process.env.COHORT_ACCESS_TOKEN}`,'Content-Type':'application/json',...(process.env.COHORT_STUDENT_EMAIL?{'X-Student-Email':process.env.COHORT_STUDENT_EMAIL}:{})};
+  const onRetry=({attempt,waitMs})=>console.error(`Shared service busy; retry ${attempt}/3 in ${Math.ceil(waitMs/1000)}s.`);
+  let data=await cohortJson(cohortUrl(route),{method:payload===undefined?'GET':'POST',headers,...(payload===undefined?{}:{body:JSON.stringify(payload)}),redirect:'error'},{onRetry});
+  // The AWS deployment answers 202 {task_id, poll} while an agent container is still working; keep asking until it is done.
+  const deadline=Date.now()+600000;
+  while(data&&typeof data.poll==='string'&&data.task_id){
+    if(Date.now()>deadline)throw new Error(`Task ${data.task_id} did not finish in 10 minutes`);
+    data=await cohortJson(cohortUrl(data.poll),{method:'GET',headers,redirect:'error'},{onRetry});
   }
   return data;
 }

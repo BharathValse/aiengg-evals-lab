@@ -17,7 +17,7 @@ const ALLOWED_TOOLS = new Set(['course__search_sources', 'course__save_note', 'p
 export async function runPipeline({ url, key, email, stage = 'all', out = 'deploy/eval-output', limit = 0, gates, log = console.log }) {
   if (!url || !key || !email) throw new Error('Need the lab URL, the shared student key and your email. Run: node tools/lab.mjs connect');
   // The lab's own helpers (checks, judge) read their connection from these variables.
-  Object.assign(process.env, { COHORT_URL: url, COHORT_ACCESS_TOKEN: key, COHORT_STUDENT_EMAIL: email, COHORT_TIMEOUT_MS: '200000' });
+  Object.assign(process.env, { COHORT_URL: url, COHORT_ACCESS_TOKEN: key, COHORT_STUDENT_EMAIL: email });
   const { checkResponse } = await import('../../tools/checks.mjs');
   const { redact } = await import('../shared/guard.mjs');
   gates ??= await readJson('deploy/evals/gates.json');
