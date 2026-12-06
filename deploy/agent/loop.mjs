@@ -7,6 +7,15 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const linksIn = answer => [...answer.replace(/```[\s\S]*?```|`[^`]*`/g, '').matchAll(/\[[^\]\n]+\]\((?:<([^>]+)>|([^\s)]+))\)/g)].map(m => m[1] ?? m[2]);
 const REVISE = 'Your answer has no link to the material you used. Rewrite it with at least one Markdown link, written as [title](url), to a resource from the tool results that supports it. Use only URLs from the tool results. If none of them supports the answer, say that plainly instead.';
 
+export function createToolListCache(list) {
+  let pending;
+  return () => {
+    if (!pending) pending = Promise.resolve().then(list).catch(error => { pending = undefined; throw error; });
+    return pending;
+  };
+}
+
+
 export async function runTask({ query, memory = [], prompt, llm, tools, config, version = 'dev', taskId, now = () => Date.now() }) {
   const started = now(), deadline = started + config.loopTimeoutSeconds * 1000;
   const overtime = () => now() > deadline;

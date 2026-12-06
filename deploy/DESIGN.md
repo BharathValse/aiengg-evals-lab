@@ -212,6 +212,10 @@ repository's `main`, a CloudFormation role, and three secrets (provider key, stu
 - **Calibration** of the guard thresholds and the eval gates.
 - The agent sends its workload token to the server gateway over plain HTTP inside the VPC.
 
+The agent caches the MCP tool catalog for the lifetime of its session. Tool scopes are deployment-wide,
+while each MCP token remains bound to its task; discovery therefore needs one gateway round trip per
+session rather than one per question. A failed discovery is retried on the next task.
+
 ## Run it on one machine
 
 ```bash
