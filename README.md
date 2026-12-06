@@ -20,6 +20,8 @@ git push -u origin feature/asha-shorter-answers
 
 GitHub Actions then runs the tests, the deterministic evals and the judge evals on your code, and if they pass deploys it to the shared **dev** deployment. The address is printed at the end of the "Build and deploy" job. The class deployment changes only when the instructor merges to `main`. The dev deployment is shared by everyone and is removed every night; the next push brings it back (about 15 minutes the first time).
 
+Pushing a branch here needs write access to this repository. Without it, fork the repository and open a pull request against `main`: the "Pull request checks" workflow runs the unit and integration tests on it (no secrets, no AWS). A fork's own branches do not deploy; when the instructor merges your pull request, the pipeline evaluates it and deploys it to the class if every gate passes.
+
 ## Start
 
 ```bash
