@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import {role} from './role.mjs';
 import {cohortCall,cohortUrl} from './env.mjs';
 const [command,...args]=process.argv.slice(2);
 const config=new URL('../config/student.connection.local.json',import.meta.url);
@@ -59,7 +60,7 @@ try{
   }else if(command==='doctor'){
     const response=await fetch(cohortUrl('/health'),{redirect:'error',signal:AbortSignal.timeout(30000)});
     if(!response.ok)throw new Error('Lab health HTTP '+response.status);
-    console.log(JSON.stringify({url:cohortUrl('/'),health:await response.json(),access:await cohortCall('/api/info')},null,2));
+    console.log(JSON.stringify({role:role(),url:cohortUrl('/'),health:await response.json(),access:await cohortCall('/api/info')},null,2));
   }else if(command==='ask'){
     if(!args.length)throw new Error('Usage: node tools/lab.mjs ask "Your question"');
     const result=await cohortCall('/api/bot',{query:args.join(' ')});

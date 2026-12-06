@@ -6,6 +6,8 @@ Use the repo directly in Claude, Codex or your IDE. No browser, student OpenAI k
 
 **Public API: [https://aiengg-evals-lab.gkcs.chatgpt.site](https://aiengg-evals-lab.gkcs.chatgpt.site)**. Already configured in [config/classroom.json](config/classroom.json).
 
+**You are a student here.** Every clone of this repository is a student's by default: you use the shared student key and your own email, and you never need an OpenAI key, an AWS account or any other credential. Deployment, hosting and class administration are the instructor's and are switched off in a fresh clone.
+
 ## Start
 
 ```bash

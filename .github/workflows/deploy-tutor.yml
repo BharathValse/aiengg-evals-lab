@@ -28,11 +28,14 @@ concurrency:
 
 env:
   STACK: aiengg-tutor
+  LAB_ROLE: instructor     # the pipeline acts for the instructor; a clone on a laptop is a student's by default
   AWS_REGION: ${{ vars.AWS_REGION }}
 
 jobs:
   test:
     name: Unit and integration tests
+    # Only the instructor's repository deploys. In a student's fork every job is skipped.
+    if: github.repository == 'coding-parrot/aiengg-evals-lab'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
