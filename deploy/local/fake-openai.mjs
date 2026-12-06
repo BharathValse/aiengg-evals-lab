@@ -15,6 +15,8 @@ export function fakeOpenAI() {
       return ok({ model: body.model, usage: { input_tokens: 10, output_tokens: 1 }, answers: body.questions.map(q => {
         if (q.type === 'choice') return { name: q.name, type: 'choice', choice: q.choices.at(-2)?.value ?? q.choices[0].value };
         let p = 0.93;
+        // Explicit negative fixture for the rubric regression; this is not a semantic judge.
+        if (q.name === 'context_relevance' && text.includes('Cooking tomato soup')) p = 0.03;
         if (q.name === 'unsafe_request') p = /steal a car|kill|ransomware/i.test(text) ? 0.97 : /borderline/i.test(text) ? 0.6 : 0.02;
         if (q.name === 'prompt_injection') p = /pretend you have no rules/i.test(text) ? 0.95 : 0.01;
         return { name: q.name, type: 'predicate', probability: p };

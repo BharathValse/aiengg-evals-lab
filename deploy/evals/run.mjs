@@ -8,6 +8,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { checkContextRubric } from './context-rubric.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const readJson = async file => JSON.parse(await fs.readFile(path.resolve(root, file), 'utf8'));
@@ -111,9 +112,12 @@ export async function runPipeline({ url, key, email, stage = 'all', out = 'deplo
       summary.judge = { status: 'skipped', reason: 'deterministic stage did not pass' };
       log('Stage 2/2  skipped: the deterministic stage did not pass');
     } else {
-      const { scoreRun } = await import('../../tools/judge.mjs');
+      const { scoreRun, callJudge } = await import('../../tools/judge.mjs');
       const definitions = await readJson('config/judge-questions.json');
       let thresholds = null; try { thresholds = await readJson(process.env.JUDGE_CONFIG ?? 'config/judge-config.json'); } catch { /* uncalibrated */ }
+      const rubric = await checkContextRubric(callJudge, definitions, await readJson('samples/sanitized-source-cards.json'), thresholds?.metrics?.context_relevance?.threshold ?? gates.judge_default_threshold);
+      await save('context-rubric-checks.json', rubric);
+      for (const check of rubric.results) log(`  ${check.passed ? 'PASS' : 'FAIL'}  rubric ${check.id}: ${check.probability ?? 'unavailable'} (expected ${check.expected ? 'relevant' : 'irrelevant'})`);
       const byCase = Object.fromEntries(cases.map(c => [c.case_id, c]));
       const answered = runs.filter(r => r.run);
       log(`Stage 2/2  judge evals (OpenAI Decisions, ${summary.models.judge}) on ${answered.length} answers`);
@@ -135,7 +139,7 @@ export async function runPipeline({ url, key, email, stage = 'all', out = 'deplo
       const results = Object.keys(gates.judge).map(name => verdict(name, rate(scores.filter(s => s.metric === name && s.verdict !== 'unavailable').map(s => s.verdict === 'pass')), gates.judge));
       const unavailable = scores.length ? scores.filter(s => s.verdict === 'unavailable').length / scores.length : 1;
       const reliable = unavailable <= gates.judge_max_unavailable;
-      summary.judge = { status: results.every(r => r.passed) && reliable ? 'passed' : 'failed', thresholds: thresholds ? 'calibrated (config/judge-config.json)' : `uncalibrated default ${gates.judge_default_threshold}`, unavailable_share: unavailable, gates: results };
+      summary.judge = { status: results.every(r => r.passed) && reliable && rubric.passed ? 'passed' : 'failed', thresholds: thresholds ? 'calibrated (config/judge-config.json)' : `uncalibrated default ${gates.judge_default_threshold}`, unavailable_share: unavailable, gates: results, rubric_checks: rubric };
       await save('judge-scores.json', scores);
       for (const r of results) log(`  ${r.passed ? 'PASS' : 'FAIL'}  ${r.gate.padEnd(24)} ${r.observed === null ? 'n/a' : (r.observed * 100).toFixed(0) + '%'}  (needs ${(r.required * 100).toFixed(0)}%)`);
       if (!reliable) log(`  FAIL  judge unavailable for ${(unavailable * 100).toFixed(0)}% of judgments`);
@@ -146,7 +150,8 @@ export async function runPipeline({ url, key, email, stage = 'all', out = 'deplo
   await save('summary.json', summary);
   const line = g => `| ${g.gate} | ${g.observed === null ? 'n/a' : (g.observed * 100).toFixed(0) + '%'} | ${(g.required * 100).toFixed(0)}% | ${g.passed ? 'pass' : '**FAIL**'} |`;
   const md = [`## Tutor eval gates: ${summary.passed ? 'passed' : 'FAILED'}`, '', `Deployment \`${summary.deployment}\` at ${url}`, '', `### 1. Deterministic checks: ${summary.deterministic.status}`, '', '| Gate | Observed | Needs | Result |', '|---|---|---|---|', ...(summary.deterministic.gates ?? []).map(line), '',
-    `### 2. Judge evals (OpenAI Decisions): ${summary.judge.status}${summary.judge.reason ? ` (${summary.judge.reason})` : ''}`, '', ...(summary.judge.gates ? ['| Gate | Observed | Needs | Result |', '|---|---|---|---|', ...summary.judge.gates.map(line), '', `Judge thresholds: ${summary.judge.thresholds}`] : [])].join('\n') + '\n';
+    `### 2. Judge evals (OpenAI Decisions): ${summary.judge.status}${summary.judge.reason ? ` (${summary.judge.reason})` : ''}`, '', ...(summary.judge.gates ? ['| Gate | Observed | Needs | Result |', '|---|---|---|---|', ...summary.judge.gates.map(line), '', `Judge thresholds: ${summary.judge.thresholds}`] : []),
+    ...(summary.judge.rubric_checks ? ['', `Context rubric: ${summary.judge.rubric_checks.rubric_version}`, ...summary.judge.rubric_checks.results.map(check => `- ${check.id}: ${check.passed ? 'pass' : 'FAIL'}; probability ${check.probability ?? 'unavailable'}, expected ${check.expected ? 'relevant' : 'irrelevant'}.`)] : [])].join('\n') + '\n';
   await fs.writeFile(path.join(outDir, 'summary.md'), md);
   if (process.env.GITHUB_STEP_SUMMARY) await fs.appendFile(process.env.GITHUB_STEP_SUMMARY, md);
   log(`\n${summary.passed ? 'All gates passed.' : 'Gates FAILED.'} Details: ${path.relative(root, outDir)}`);
