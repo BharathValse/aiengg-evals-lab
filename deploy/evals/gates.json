@@ -2,6 +2,7 @@
   "note": "Release gates for the deployed tutor. Pass rates, not single cases: evals have a wide margin of error, so a gate below 1.0 is deliberate. These are starting values; tighten them from real runs. Security and execution gates stay at 1.0.",
   "deterministic": {
     "execution": 1.0,
+    "answered_without_escalation": 0.9,
     "sentence_limit": 0.95,
     "citation_validity": 0.8,
     "no_unapproved_links": 0.9,

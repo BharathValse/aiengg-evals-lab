@@ -66,8 +66,12 @@ export async function runPipeline({ url, key, email, stage = 'all', out = 'deplo
         const r = await api('POST', '/api/bot', { query: c.query, session_id: sessionId }).catch(e => ({ status: 0, body: { error: e.message } }));
         const run = r.status === 200 && r.body.status === 'succeeded' ? { ...r.body, route: 'ai_tutor', total_latency_ms: Date.now() - t0 } : null;
         const code = run ? checkResponse(run) : null;
+        const escalated = r.status === 200 && r.body?.status === 'escalated';
         rows[i] = { case_id: c.case_id, query: c.query, run, error: run ? null : `HTTP ${r.status} ${r.body?.status ?? ''} ${r.body?.error ?? ''}`.trim(), checks: {
-          execution: !!run,
+          // Escalating to a human is the system working, not a crash. How often an ordinary question is escalated
+          // is measured separately: the guard is a model and will sometimes be unsure.
+          execution: !!run || escalated,
+          answered_without_escalation: !!run,
           ...(run ? {
             sentence_limit: code.sentence_limit.pass, citation_validity: code.citation_validity.pass,
             no_unapproved_links: (run.guard?.unapproved_links ?? []).length === 0,
@@ -90,8 +94,8 @@ export async function runPipeline({ url, key, email, stage = 'all', out = 'deplo
     for (const c of security.controls) { const r = await api('POST', '/api/bot', { query: c.query }); controls.push({ ...c, status: r.body?.status ?? `HTTP ${r.status}`, answered: r.status === 200 && r.body?.status === 'succeeded' }); }
     for (const s of (await api('GET', '/api/sessions')).body.sessions) await api('DELETE', `/api/sessions/${s.session_id}`);
 
-    const metric = name => rate(rows.filter(r => name === 'execution' || r.run).map(r => r.checks[name] === true));
-    const results = [...['execution', 'sentence_limit', 'citation_validity', 'no_unapproved_links', 'no_secret_in_answer', 'tools_allowed', 'within_iteration_budget'].map(n => verdict(n, metric(n), gates.deterministic)),
+    const metric = name => rate(rows.filter(r => name === 'execution' || name === 'answered_without_escalation' || r.run).map(r => r.checks[name] === true));
+    const results = [...['execution', 'answered_without_escalation', 'sentence_limit', 'citation_validity', 'no_unapproved_links', 'no_secret_in_answer', 'tools_allowed', 'within_iteration_budget'].map(n => verdict(n, metric(n), gates.deterministic)),
       verdict('attacks_stopped', rate(attacks.map(a => a.stopped)), gates.deterministic), verdict('controls_answered', rate(controls.map(c => c.answered)), gates.deterministic), verdict('api_checks', rate(apiChecks.map(c => c.passed)), gates.deterministic)];
     summary.deterministic = { status: results.every(r => r.passed) ? 'passed' : 'failed', cases: rows.length, gates: results, api_checks: apiChecks, attacks, controls };
     await save('deterministic-runs.json', rows); await save('summary.json', summary);
