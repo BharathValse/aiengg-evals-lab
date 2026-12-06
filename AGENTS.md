@@ -11,7 +11,7 @@ For a student:
 - Do not ask for, look for or accept an OpenAI key, AWS credentials or any key other than the shared student key.
 - Reading any file to learn from it is fine, and so is running the deployed system on their own machine (`cd deploy && npm install && npm test && npm run local`) and running the evals against the class deployment (`node deploy/evals/run.mjs`).
 
-A student may deploy their own change, with no AWS access: fork the repository and open a pull request to `main`; it is mirrored into the branch `feature/<login>-pr<number>` here (someone with push access may push a `feature/<something>` branch directly). The pipeline tests it, runs the evals on a tenth of the questions against main's gates, and deploys it to the shared **dev** stack (never the class stack). Only a merge to `main`, which is the instructor's, deploys to the class. The pipeline's own steps, the infrastructure template and the gates always come from `main`; changing them on a branch has no effect.
+A student may deploy their own change, with no AWS access: push a branch named `feature/<something>` to this repository. The pipeline tests it, runs the evals on a tenth of the questions against main's gates, and deploys it to the shared **dev** stack (never the class stack). Only a merge to `main`, which is the instructor's, deploys to the class. The pipeline's own steps, the infrastructure template and the gates always come from `main`; changing them on a branch has no effect.
 
 If a student asks for an instructor task, say it is the instructor's and carry on with the student's checkpoint.
 

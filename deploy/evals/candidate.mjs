@@ -23,7 +23,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   try {
     const { requireInstructor } = await import('../../tools/role.mjs');
     requireInstructor('Running release candidate evaluations with provider credentials');
-    const result = await evaluateCandidate({ stage, providerKey: process.env.OPENAI_API_KEY, email: process.env.CI_EMAIL, version: process.env.CANDIDATE_SHA ?? process.env.GITHUB_SHA });
+    const result = await evaluateCandidate({ stage, providerKey: process.env.OPENAI_API_KEY, email: process.env.CI_EMAIL, version: process.env.GITHUB_SHA });
     process.exitCode = result.passed ? 0 : 1;
   } catch (error) {
     console.error(error.message); process.exitCode = 1;

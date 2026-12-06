@@ -170,18 +170,13 @@ calibration; the two regression checks are not full calibration.
 | Push to | Who | Goes to | Evals |
 |---|---|---|---|
 | `main` | the instructor only (branch rule) | the class stack, `aiengg-tutor` | all questions |
-| a pull request from a fork | anyone; it is mirrored into `feature/<login>-pr<number>` (`feature-from-fork.yml`) | the shared dev stack, `aiengg-tutor-dev` | a tenth of the questions, main's gates |
-| `feature/**` | anyone with push access to the repository | the shared dev stack, `aiengg-tutor-dev` | a tenth of the questions, main's gates |
+| `feature/**` | any student the instructor has invited to the repository (forks cannot deploy: GitHub blocks secrets on fork pull requests in public repositories) | the shared dev stack, `aiengg-tutor-dev` | a tenth of the questions, main's gates |
 
 A student needs no AWS account and no keys. The AWS role does not trust a branch or a person: it trusts one
 file, `.github/workflows/deploy-pipeline.yml`, as it stands on `main` (the `job_workflow_ref` claim of GitHub's
 OIDC token). A branch can change the code that is built and evaluated. It cannot change the pipeline's steps,
 the infrastructure template, the registry's public key or the gates: those are taken from `main`, and an
 edited workflow on a branch is not given AWS access. The dev stack is removed every night.
-
-What this costs: code from any GitHub account runs in the eval jobs and in the dev stack's containers. That code
-can read the OpenAI key the eval jobs use and can spend it. Set the secret `OPENAI_API_KEY_DEV` and the variable
-`OPENAI_SECRET_ARN_DEV` to a key with a small spending limit; feature runs use them when they exist.
 
 What this does not protect: the provider key is a repository secret that the eval jobs need, so anyone with
 push access can read it from a workflow of their own. Use a key with a small balance for the class.

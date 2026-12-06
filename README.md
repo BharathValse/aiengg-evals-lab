@@ -10,16 +10,13 @@ Use the repo directly in Claude, Codex or your IDE. No browser, student OpenAI k
 
 ## Deploy your own change
 
-Fork this repository, commit your change, and open a pull request to `main`. That is all: no AWS account, no keys, no access to this repository. Your pull request becomes the branch `feature/<your-login>-pr<number>` here, and a comment on the pull request tells you its name. Push to the pull request again to redeploy.
+Push a branch named `feature/<your-name>-<what>` to this repository. That is all: no AWS account, no keys. You need push access for this: send the instructor your GitHub username once and accept the invitation GitHub emails you. (A pull request from a fork gets the tests only, not a deployment.)
 
 ```bash
 git checkout -b feature/asha-shorter-answers
 git commit -am "Shorter answers"
-git push -u origin feature/asha-shorter-answers   # origin is your fork
-gh pr create --repo coding-parrot/aiengg-evals-lab --base main --fill
+git push -u origin feature/asha-shorter-answers
 ```
-
-A pull request that changes files under `.github/workflows/` is not deployed.
 
 GitHub Actions then runs the tests, the deterministic evals and the judge evals on your code, and if they pass deploys it to the shared **dev** deployment. The address is printed at the end of the "Build and deploy" job. The class deployment changes only when the instructor merges to `main`. The dev deployment is shared by everyone and is removed every night; the next push brings it back (about 15 minutes the first time).
 
