@@ -1,0 +1,29 @@
+# Every pull request, from a branch or a fork, is tested before anyone merges it. No secrets and no AWS:
+# the whole system runs on the runner with stand-ins and a scripted model.
+name: Pull request checks
+
+on:
+  pull_request:
+    branches: [main, 'feature/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-checks-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Unit and integration tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: deploy/package-lock.json }
+      - run: npm ci
+        working-directory: deploy
+      - run: npm test
+        working-directory: deploy
+      - run: node --test tools/checks.test.mjs tools/role.test.mjs tools/lab.test.mjs

@@ -1,0 +1,79 @@
+# Evaluate the candidate checkout before deploying: deterministic checks, then Decisions as a judge.
+# A failed gate leaves production untouched. There is no evaluation-triggered rollback.
+
+# main deploys the class stack. A push to any feature/** branch deploys the shared dev stack, with no AWS
+# access needed by the person pushing. The steps live in deploy-pipeline.yml and always run as written on main.
+name: Deploy tutor to AWS
+
+on:
+  push:
+    branches: [main, 'feature/**']
+    paths:
+      - 'deploy/**'
+      - 'tools/decisions.mjs'
+      - 'tools/paper-search.mjs'
+      - 'tools/checks.mjs'
+      - 'tools/judge.mjs'
+      - 'prompts/tutor-deployed.txt'
+      - 'samples/sanitized-source-cards.json'
+      - 'samples/benchmark.draft.json'
+      - 'config/judge-questions.json'
+      - '.github/workflows/**'
+  # A merged pull request deploys the branch it was merged into: main -> class stack, feature/** -> dev stack.
+  # (pull_request_target runs this file from the base branch, with the merged code, so pull requests from
+  # forks deploy too once someone with access has merged them.)
+  pull_request_target:
+    types: [closed]
+    branches: [main, 'feature/**']
+    paths:
+      - 'deploy/**'
+      - 'tools/decisions.mjs'
+      - 'tools/paper-search.mjs'
+      - 'tools/checks.mjs'
+      - 'tools/judge.mjs'
+      - 'prompts/tutor-deployed.txt'
+      - 'samples/sanitized-source-cards.json'
+      - 'samples/benchmark.draft.json'
+      - 'config/judge-questions.json'
+      - '.github/workflows/**'
+  schedule:
+    - cron: '30 20 * * *'    # 02:00 India time: remove the idle dev stack
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+  pull-requests: read
+
+jobs:
+  # A merge is also a push to the same branch. Deploy once: the pull-request hook takes merged pull requests,
+  # the push hook takes direct pushes, and a pull request closed without merging deploys nothing.
+  route:
+    name: Decide whether this event deploys
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.decide.outputs.run }}
+    steps:
+      - id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          MERGED: ${{ github.event.pull_request.merged }}
+        run: |
+          run=true
+          if [ "$EVENT" = "pull_request_target" ]; then
+            [ "$MERGED" = "true" ] || run=false
+          elif [ "$EVENT" = "push" ]; then
+            merged=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" --jq "[.[] | select(.merge_commit_sha == \"$GITHUB_SHA\")] | length" 2>/dev/null || echo 0)
+            [ "$merged" = "0" ] || run=false
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "event=$EVENT merged_pr=${MERGED:-n/a} deploys_here=$run"
+
+  pipeline:
+    needs: route
+    if: needs.route.outputs.run == 'true'
+    uses: coding-parrot/aiengg-evals-lab/.github/workflows/deploy-pipeline.yml@main
+    with:
+      delete_dev: ${{ github.event_name == 'schedule' }}
+    secrets: inherit

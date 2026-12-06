@@ -1,0 +1,122 @@
+{
+  "version": 1,
+  "reviewed_at": "2026-12-06",
+  "policy": {
+    "block_writes_after_external": true
+  },
+  "servers": {
+    "course": {
+      "owner": "aiengg-course-team",
+      "data_trust": "first_party",
+      "tools": {
+        "search_sources": {
+          "enabled": true,
+          "effect": "read",
+          "sha256": "166381d183a3eaa1ee9bbebcdcb2857b64c390434ba09bec3fa1dec13eb20464",
+          "definition": {
+            "name": "search_sources",
+            "description": "Search the course's checked learning resources (papers and official references) for passages about a topic. Returns up to k passages, each with an id, title, direct URL and text. Use this first for any question about AI engineering, system design or programming concepts.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "query": {
+                  "type": "string",
+                  "minLength": 2,
+                  "maxLength": 300,
+                  "description": "Topic keywords, for example \"retrieval augmented generation\""
+                },
+                "k": {
+                  "description": "How many passages to return (default 3)",
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 5
+                }
+              },
+              "required": [
+                "query"
+              ],
+              "$schema": "http://json-schema.org/draft-07/schema#"
+            }
+          }
+        },
+        "save_note": {
+          "enabled": true,
+          "effect": "write",
+          "inject": {
+            "student_id": "sub"
+          },
+          "sha256": "a88d10b32830288b882ac739dd020e820ffcc34cb972a469fb0eada3fc170386",
+          "definition": {
+            "name": "save_note",
+            "description": "Save a short study note to the learner's own notebook. Use only when the learner asks to save something.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "student_id": {
+                  "type": "string",
+                  "description": "Filled in by the gateway from the caller's token"
+                },
+                "title": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 120
+                },
+                "body": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4000
+                }
+              },
+              "required": [
+                "student_id",
+                "title",
+                "body"
+              ],
+              "$schema": "http://json-schema.org/draft-07/schema#"
+            }
+          }
+        }
+      }
+    },
+    "papers": {
+      "owner": "aiengg-course-team",
+      "data_trust": "external",
+      "tools": {
+        "search_papers": {
+          "enabled": true,
+          "effect": "read",
+          "sha256": "4302acba5749e7e5f96a1804a47b8c788c4776c9f7a1d844c66c0d37405c77ec",
+          "definition": {
+            "name": "search_papers",
+            "description": "Search published research papers by keywords. Returns up to n papers, each with a title, year, direct URL and abstract. Use when the course resources do not cover the question or the learner asks for a paper.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "keywords": {
+                  "type": "string",
+                  "minLength": 2,
+                  "maxLength": 200,
+                  "description": "Three to six topic keywords"
+                },
+                "n": {
+                  "description": "How many papers to return (default 3)",
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 5
+                }
+              },
+              "required": [
+                "keywords"
+              ],
+              "$schema": "http://json-schema.org/draft-07/schema#"
+            }
+          }
+        }
+      }
+    }
+  },
+  "signature": {
+    "alg": "Ed25519",
+    "value": "xK7tT7Tw1otLEA6r+XHOvfY4AU7zSKF4sFdBkqGrov1hacSgos+6rai9bzFwB62VF5HpTJPYeO3kVLJgJplZCQ=="
+  }
+}
