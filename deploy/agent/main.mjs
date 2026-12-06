@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import { limits, required, urls } from '../shared/config.mjs';
 import { call, log } from '../shared/http.mjs';
 import { receive, sendMessage, sqs } from '../shared/queue.mjs';
-import { runTask } from './loop.mjs';
+import { createToolListCache, runTask } from './loop.mjs';
 
 const NAME = 'agent';
 const config = limits(), where = urls();
@@ -28,6 +28,8 @@ for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => stop('signa
 log(NAME, 'ready', { session: sessionId });
 
 const memory = [];                                  // conversation context lives and dies with the container
+let currentMcpToken;
+const listTools = createToolListCache(() => call(`${where.mcpGateway}/v1/tools/list`, { token: currentMcpToken, body: {}, timeoutMs: config.toolTimeoutSeconds * 1000 }));
 let lastWork = Date.now();
 while (alive) {
   let messages = [];
@@ -45,11 +47,12 @@ while (alive) {
       // Per-hop tokens: one audience each, bound to this task, minutes to live.
       const sts = audience => internal('/internal/sts/token', { audience, task_id: task.task_id }).then(r => r.token);
       const [llmToken, mcpToken] = await Promise.all([sts('llm-gateway'), sts('mcp-gateway')]);
+      currentMcpToken = mcpToken;
       const result = await runTask({
         query: task.query, memory, prompt, config, version: process.env.APP_VERSION ?? 'dev', taskId: task.task_id,
         llm: body => call(`${where.llmGateway}/v1/responses`, { token: llmToken, body, timeoutMs: (config.llmTimeoutSeconds * (config.maxRetries + 1) + 15) * 1000 }),
         tools: {
-          list: () => call(`${where.mcpGateway}/v1/tools/list`, { token: mcpToken, body: {}, timeoutMs: config.toolTimeoutSeconds * 1000 }),
+          list: listTools,
           call: (server, tool, args) => call(`${where.mcpGateway}/v1/tools/call`, { token: mcpToken, body: { server, tool, arguments: args }, timeoutMs: (config.toolTimeoutSeconds + 5) * 1000 }),
         },
       });
