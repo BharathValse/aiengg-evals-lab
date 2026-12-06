@@ -131,7 +131,7 @@ export function createServerGateway({ pool, queue, launcher, privateKey, publicK
     const query = validQuery(body.query);
     if (body.session_id !== undefined && typeof body.session_id !== 'string') throw fail(400, 'Invalid session_id', 'invalid_session');
     // Guard before anything is queued: malicious instructions are stopped at the door.
-    const guard = await call(`${llmUrl}/v1/guard`, { token: token({ sub: who.id, aud: 'llm-gateway', scope: ['llm:guard'], act_chain: [`student:${who.id}`, NAME] }), body: { text: query }, timeoutMs: (config.llmTimeoutSeconds + 10) * 1000 })
+    const guard = await call(`${llmUrl}/v1/guard`, { token: token({ sub: who.id, aud: 'llm-gateway', scope: ['llm:guard'], act_chain: [`student:${who.id}`, NAME] }), body: { text: query }, timeoutMs: 25000})
       .catch(e => { throw fail(503, 'The safety check is unavailable; retry shortly', 'guard_unavailable', { retryable: true, cause: e.message }); });
     if (guard.verdict === 'block') return finishWithoutAgent(who, query, 'blocked', REFUSAL, guard);
     if (guard.verdict !== 'allow') return finishWithoutAgent(who, query, 'escalated', ESCALATED, guard);
@@ -154,7 +154,7 @@ export function createServerGateway({ pool, queue, launcher, privateKey, publicK
     return { task_id: id, session_id: session.id, status: 'queued' };
   }
   async function readTask(who, id, waitSeconds = 0) {
-    const until = Date.now() + Math.min(Math.max(waitSeconds, 0), 120) * 1000;
+    const until = Date.now() + Math.min(Math.max(waitSeconds, 0), 50) * 1000   // under CloudFront's 60 s origin timeout;
     for (;;) {
       const row = (await pool.query('SELECT id, session_id, status, result, error, created_at, finished_at FROM tasks WHERE id = $1 AND student_id = $2', [id, who.id])).rows[0];
       if (!row) throw fail(404, 'No such task', 'not_found');
@@ -219,7 +219,7 @@ export function createServerGateway({ pool, queue, launcher, privateKey, publicK
       return { ...done.result, task_id: done.task_id, session_id: done.session_id, status: done.status };
     }
     if (path === '/api/judge' && req.method === 'POST') {
-      return call(`${llmUrl}/v1/judge`, { token: token({ sub: who.id, aud: 'llm-gateway', scope: ['llm:judge'], act_chain: [`student:${who.id}`, NAME] }), body: { state: body.state, questions: body.questions }, timeoutMs: (config.llmTimeoutSeconds * 3 + 10) * 1000 });
+      return call(`${llmUrl}/v1/judge`, { token: token({ sub: who.id, aud: 'llm-gateway', scope: ['llm:judge'], act_chain: [`student:${who.id}`, NAME] }), body: { state: body.state, questions: body.questions }, timeoutMs: 55000});
     }
     throw fail(404, 'Not found', 'not_found');
   });

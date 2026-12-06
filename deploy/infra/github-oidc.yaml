@@ -6,7 +6,10 @@ Description: >
 Parameters:
   Repository:
     Type: String
-    Default: coding-parrot/aiengg-evals-lab
+    Default: coding-parrot@59478396/aiengg-evals-lab@1466908949
+    Description: >
+      The repository as GitHub writes it in the OIDC token's sub claim. New tokens carry the owner and
+      repository ids (owner@id/repo@id); a plain owner/repo here is refused by AWS.
   Branch:
     Type: String
     Default: main
