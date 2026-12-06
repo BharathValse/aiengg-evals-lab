@@ -170,7 +170,7 @@ calibration; the two regression checks are not full calibration.
 | Push to | Who | Goes to | Evals |
 |---|---|---|---|
 | `main` | the instructor only (branch rule) | the class stack, `aiengg-tutor` | all questions |
-| `feature/**` | any student with push access to the repository | the shared dev stack, `aiengg-tutor-dev` | a tenth of the questions, main's gates |
+| `feature/**` | any student the instructor has invited to the repository (forks cannot deploy: GitHub blocks secrets on fork pull requests in public repositories) | the shared dev stack, `aiengg-tutor-dev` | a tenth of the questions, main's gates |
 
 A student needs no AWS account and no keys. The AWS role does not trust a branch or a person: it trusts one
 file, `.github/workflows/deploy-pipeline.yml`, as it stands on `main` (the `job_workflow_ref` claim of GitHub's
@@ -211,6 +211,10 @@ repository's `main`, a CloudFormation role, and three secrets (provider key, stu
   lesson transcripts are not in the image.
 - **Calibration** of the guard thresholds and the eval gates.
 - The agent sends its workload token to the server gateway over plain HTTP inside the VPC.
+
+The agent caches the MCP tool catalog for the lifetime of its session. Tool scopes are deployment-wide,
+while each MCP token remains bound to its task; discovery therefore needs one gateway round trip per
+session rather than one per question. A failed discovery is retried on the next task.
 
 ## Run it on one machine
 

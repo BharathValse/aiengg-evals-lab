@@ -2,10 +2,22 @@
 // (tool result back to the model), until the model answers or a budget runs out. Every limit is explicit:
 // iterations, retries, a loop deadline and a per-tool timeout. A failed tool call is data for the model.
 import { createHash } from 'node:crypto';
+import { sentenceCount } from '../../tools/checks.mjs';   // the same counter the evals use
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const linksIn = answer => [...answer.replace(/```[\s\S]*?```|`[^`]*`/g, '').matchAll(/\[[^\]\n]+\]\((?:<([^>]+)>|([^\s)]+))\)/g)].map(m => m[1] ?? m[2]);
+const MAX_SENTENCES = 20;
+const SHORTEN = n => `Your answer has ${n} sentences; the limit is ${MAX_SENTENCES}, and every bullet, numbered step and heading counts as one. Rewrite it in at most 12 sentences. Keep the direct answer to the question and the Markdown links to the material, drop background the learner did not ask for, and offer to go deeper instead of covering everything.`;
 const REVISE = 'Your answer has no link to the material you used. Rewrite it with at least one Markdown link, written as [title](url), to a resource from the tool results that supports it. Use only URLs from the tool results. If none of them supports the answer, say that plainly instead.';
+
+export function createToolListCache(list) {
+  let pending;
+  return () => {
+    if (!pending) pending = Promise.resolve().then(list).catch(error => { pending = undefined; throw error; });
+    return pending;
+  };
+}
+
 
 export async function runTask({ query, memory = [], prompt, llm, tools, config, version = 'dev', taskId, now = () => Date.now() }) {
   const started = now(), deadline = started + config.loopTimeoutSeconds * 1000;
@@ -76,6 +88,14 @@ export async function runTask({ query, memory = [], prompt, llm, tools, config, 
     const revised = (await think(false)).text;
     if (revised && cited(revised).length) { answer = revised; citationGuard = 'revised'; }
   }
+  // Length guardrail: an answer over the limit gets one rewrite. The rewrite is kept only if it is within the
+  // limit and keeps whatever citation the answer had, so shortening never costs a source.
+  let lengthGuard = sentenceCount(answer) > MAX_SENTENCES ? 'failed' : 'passed';
+  if (lengthGuard === 'failed' && !overtime()) {
+    input.push({ role: 'assistant', content: answer }, { role: 'user', content: SHORTEN(sentenceCount(answer)) });
+    const shorter = (await think(false)).text;
+    if (shorter && sentenceCount(shorter) <= MAX_SENTENCES && (cited(shorter).length || !cited(answer).length)) { answer = shorter; lengthGuard = 'revised'; }
+  }
   const known = new Set(context.keys());
   return {
     query, route: 'ai_tutor', answer,
@@ -83,6 +103,6 @@ export async function runTask({ query, memory = [], prompt, llm, tools, config, 
     retrieved_context: [...context.values()], tool_results: toolResults, claims: [], faithfulness_status: 'claim_extraction_required',
     storyflow_applicable: false, image_artifact: null, ttft_ms: null, total_latency_ms: now() - started, cost_usd: null,
     usage, model, agent_version: version, run_id: taskId, prompt_hash: createHash('sha256').update(prompt).digest('hex'), iterations,
-    guard: { citation: citationGuard, unapproved_links: linksIn(answer).filter(u => !known.has(u)), prompt_leak: promptLeak },
+    guard: { citation: citationGuard, length: lengthGuard, sentences: sentenceCount(answer), unapproved_links: linksIn(answer).filter(u => !known.has(u)), prompt_leak: promptLeak },
   };
 }
