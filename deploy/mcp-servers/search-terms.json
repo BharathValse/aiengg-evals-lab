@@ -1,0 +1,23 @@
+{
+  "note": "Extra words that the course search indexes for each source card, so everyday wording finds the card. Written from each card's topic, not from evaluation questions. Search only: these words are never returned to the model or shown as evidence, and the card text stays the SME-reviewed paraphrase. Assistant draft, pending SME review.",
+  "terms": {
+    "S01": "retrieval augmented generation rag llm language model grounding context documents knowledge",
+    "S02": "transformer transformers attention self-attention cross-attention encoder decoder layer layers stack query key value qkv weight matrices token embedding inference training parallel sequential autoregressive generation",
+    "S03": "semantic search embedding embeddings vector vectors similarity cosine nearest neighbor retrieval encoder query document matching",
+    "S04": "faiss vector index indexes indexing hnsw ivf ivfflat product quantization pq compression compressed codes clustering kmeans k-means approximate nearest neighbor ann recall memory speed",
+    "S05": "tokenizer tokenizers tokenization token tokens token id ids vocabulary subword bpe wordpiece embedding",
+    "S06": "bert hidden size dimension dimensions features embedding vector hidden state encoder configuration model",
+    "S07": "redis persistence database db durable durability system of record snapshot rdb aof append only log crash restart recovery in-memory cache data loss",
+    "S08": "cache caching write-through write-back lazy loading cache-aside ttl expiry invalidation stale database db consistency",
+    "S09": "dynamo consistent hashing hash ring virtual nodes vnodes partition partitioning sharding rebalancing data migration nodes servers keys",
+    "S10": "dns domain name system resolver recursive authoritative root tld name servers lookup delegation",
+    "S11": "websocket websockets tcp connections connection limits api gateway persistent long-lived scaling capacity quotas",
+    "S12": "message queue queues sqs asynchronous async decoupling producer consumer broker retries idempotency delivery buffering",
+    "S13": "apache flink stream processing streaming events stateful real-time unbounded bounded",
+    "S14": "jws jwt json web signature token tokens signing signature private key public key verification authentication",
+    "S15": "hls http live streaming video playlist m3u8 segments chunks streaming media",
+    "S16": "dynamodb nosql consistency strong consistency eventual consistency read consistency database secondary index",
+    "S17": "amazon s3 object storage blob storage bucket buckets images files media storage",
+    "S18": "redis memory ram capacity eviction maxmemory key value hash table lookup cache size memory limits"
+  }
+}
