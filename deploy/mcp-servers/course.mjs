@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
+import { createSourceSearch } from './source-search.mjs';
 
 export const COURSE_TOOLS = {
   search_sources: {
@@ -19,16 +20,13 @@ export const COURSE_TOOLS = {
   },
 };
 
-const words = text => new Set(String(text).toLowerCase().match(/[a-z0-9]{3,}/g) ?? []);
-
 export function createCourseServer({ cards, saveNote, tools = COURSE_TOOLS }) {
-  const index = cards.map(card => ({ card, words: words(`${card.title} ${card.text}`) }));
+  const search = createSourceSearch(cards);
   const build = () => {
     const mcp = new McpServer({ name: 'course', version: '1.0.0' });
     mcp.registerTool('search_sources', tools.search_sources, async ({ query, k = 3 }) => {
-      const q = words(query);
-      const hits = index.map(e => ({ e, n: [...q].filter(w => e.words.has(w)).length })).filter(x => x.n > 0).sort((a, b) => b.n - a.n).slice(0, k)
-        .map(({ e }) => ({ id: e.card.id, title: e.card.title, url: e.card.url, text: e.card.text, source_type: e.card.source_type, citation_allowed: e.card.citation_allowed === true }));
+      const hits = search(query, k)
+        .map(card => ({ id: card.id, title: card.title, url: card.url, text: card.text, source_type: card.source_type, citation_allowed: card.citation_allowed === true }));
       return { content: [{ type: 'text', text: JSON.stringify({ results: hits }) }] };
     });
     mcp.registerTool('save_note', tools.save_note, async ({ student_id, title, body }) => {
