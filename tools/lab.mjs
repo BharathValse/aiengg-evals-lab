@@ -20,6 +20,26 @@ async function ask(question){
   try{return (await rl.question(question)).trim();}finally{rl.close();}
 }
 const flag=name=>args.includes(name)?args[args.indexOf(name)+1]:undefined;
+function showEvidence(result){
+  const line=value=>typeof value==='string'?value.replace(/[\u0000-\u001f\u007f-\u009f]/g,' ').replace(/\s+/g,' ').trim():'';
+  const sources=Array.isArray(result.retrieved_context)?result.retrieved_context:[];
+  const citations=Array.isArray(result.citations)?result.citations:[];
+  console.log('\nRetrieved sources (not independently verified):');
+  if(!sources.length)console.log('  No retrieved sources were returned.');
+  for(const [index,source]of sources.entries()){
+    const url=line(source?.url);
+    let link;try{const parsed=new URL(url);if(['https:','http:'].includes(parsed.protocol)&&!parsed.username&&!parsed.password)link=url;}catch{}
+    const cited=citations.some(c=>c&&((source?.id&&c.source_id===source.id)||(url&&c.url===source?.url)));
+    console.log(`  ${index+1}. ${line(source?.title)||line(source?.id)||'Untitled source'}${cited?' (listed in answer citations)':''}`);
+    console.log('     '+(link||'Resource link unavailable'));
+    const excerpt=line(source?.text);
+    if(excerpt)console.log('     '+(excerpt.length>280?excerpt.slice(0,280)+'...':excerpt));
+  }
+  const duration=result.total_latency_ms;
+  console.log('\nReported response time: '+(Number.isFinite(duration)&&duration>=0?(duration/1000).toFixed(2)+' s':'unavailable'));
+  const count=value=>Number.isSafeInteger(value)&&value>=0?String(value):'unavailable';
+  console.log(`Tokens: ${count(result.usage?.input_tokens)} input / ${count(result.usage?.output_tokens)} output`);
+}
 try{
   if(command==='connect'){
     // Email first: the deployed lab uses it as your student ID (two agent containers per student).
@@ -46,6 +66,8 @@ try{
     const dir=new URL('../artifacts/checkpoint-0/',import.meta.url);await fs.mkdir(dir,{recursive:true});
     const filename=new Date().toISOString().replaceAll(':','-')+'.json';
     await fs.writeFile(new URL(filename,dir),JSON.stringify(result,null,2)+'\n');
-    console.log(result.answer);console.log('\nSaved actual trace: artifacts/checkpoint-0/'+filename);
+    console.log(result.answer);
+    showEvidence(result);
+    console.log('\nSaved actual trace: artifacts/checkpoint-0/'+filename);
   }else console.log('Commands: connect [--email YOU@EXAMPLE.COM] [--url LAB_URL] [--key-file PATH] [--new-key], doctor, ask "Question". Run from the repo root. No browser or provider API key needed.');
 }catch(error){console.error(error.message);process.exitCode=1;}
