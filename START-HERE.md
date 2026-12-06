@@ -8,6 +8,8 @@ The public endpoint is already configured. Use the repository through Claude, Co
 
 Try “What is RAG?”, “How does a query become a search vector?” and “Why does O(1) lookup not solve RAM capacity limits?”
 
+After connecting, run all three with `node tools/lab.mjs checkpoint-0`. It checks access, shows each answer and its retrieved sources, and saves each trace as it finishes. If a request fails, earlier traces remain in `artifacts/checkpoint-0/`. Use `ask "QUESTION"` to run a remaining question individually. Review the three traces before starting checkpoint 1.
+
 ## 1 · SME creates the evals
 
 > Read skills/build-golden-set/SKILL.md. First ask me its intake questions about query count, topics, query sources, educational resources, eval criteria, custom cases and expected-answer authoring. Offer the saved defaults, including 20 queries, and wait for my answers before selecting or generating anything. Then create the golden set using my choices, preserving timestamps and provenance. No profiles/personas. Label drafts honestly and pause for SME reference review.

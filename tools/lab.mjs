@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import {randomUUID} from 'node:crypto';
 import {cohortCall,cohortUrl} from './env.mjs';
 const [command,...args]=process.argv.slice(2);
 const config=new URL('../config/student.connection.local.json',import.meta.url);
@@ -40,6 +41,29 @@ function showEvidence(result){
   const count=value=>Number.isSafeInteger(value)&&value>=0?String(value):'unavailable';
   console.log(`Tokens: ${count(result.usage?.input_tokens)} input / ${count(result.usage?.output_tokens)} output`);
 }
+async function checkConnection() {
+  const response = await fetch(cohortUrl('/health'), {
+    redirect: 'error',
+    signal: AbortSignal.timeout(30000),
+  });
+  if (!response.ok) throw new Error('Lab health HTTP ' + response.status);
+  return {
+    url: cohortUrl('/'),
+    health: await response.json(),
+    access: await cohortCall('/api/info'),
+  };
+}
+async function runQuestion(question) {
+  const result = await cohortCall('/api/bot', {query: question});
+  const dir = new URL('../artifacts/checkpoint-0/', import.meta.url);
+  await fs.mkdir(dir, {recursive: true});
+  const timestamp = new Date().toISOString().replaceAll(':', '-');
+  const filename = `${timestamp}-${randomUUID()}.json`;
+  await fs.writeFile(new URL(filename, dir), JSON.stringify(result, null, 2) + '\n', {flag: 'wx'});
+  console.log(result.answer);
+  showEvidence(result);
+  console.log('\nSaved actual trace: artifacts/checkpoint-0/' + filename);
+}
 try{
   if(command==='connect'){
     // Email first: the deployed lab uses it as your student ID (two agent containers per student).
@@ -57,17 +81,23 @@ try{
     console.log('Connected. Key saved only in ignored config/student.connection.local.json.');
     console.log(JSON.stringify(info,null,2));
   }else if(command==='doctor'){
-    const response=await fetch(cohortUrl('/health'),{redirect:'error',signal:AbortSignal.timeout(30000)});
-    if(!response.ok)throw new Error('Lab health HTTP '+response.status);
-    console.log(JSON.stringify({url:cohortUrl('/'),health:await response.json(),access:await cohortCall('/api/info')},null,2));
+    console.log(JSON.stringify(await checkConnection(),null,2));
+  }else if(command==='checkpoint-0'){
+    if(args.length)throw new Error('Usage: node tools/lab.mjs checkpoint-0');
+    console.log('Checking your lab connection…');
+    await checkConnection();
+    const questions = [
+      'What is RAG?',
+      'How does a query become a search vector?',
+      'Why does O(1) lookup not solve RAM capacity limits?',
+    ];
+    for (const [index, question] of questions.entries()) {
+      console.log(`\nQuestion ${index + 1}/${questions.length} — ${question}`);
+      await runQuestion(question);
+    }
+    console.log('\nCheckpoint 0 complete. Three answers and traces saved. Review them before starting checkpoint 1.');
   }else if(command==='ask'){
     if(!args.length)throw new Error('Usage: node tools/lab.mjs ask "Your question"');
-    const result=await cohortCall('/api/bot',{query:args.join(' ')});
-    const dir=new URL('../artifacts/checkpoint-0/',import.meta.url);await fs.mkdir(dir,{recursive:true});
-    const filename=new Date().toISOString().replaceAll(':','-')+'.json';
-    await fs.writeFile(new URL(filename,dir),JSON.stringify(result,null,2)+'\n');
-    console.log(result.answer);
-    showEvidence(result);
-    console.log('\nSaved actual trace: artifacts/checkpoint-0/'+filename);
-  }else console.log('Commands: connect [--email YOU@EXAMPLE.COM] [--url LAB_URL] [--key-file PATH] [--new-key], doctor, ask "Question". Run from the repo root. No browser or provider API key needed.');
+    await runQuestion(args.join(' '));
+  }else console.log('Commands: connect [--email YOU@EXAMPLE.COM] [--url LAB_URL] [--key-file PATH] [--new-key], doctor, checkpoint-0, ask "Question". Run from the repo root. No browser or provider API key needed.');
 }catch(error){console.error(error.message);process.exitCode=1;}
