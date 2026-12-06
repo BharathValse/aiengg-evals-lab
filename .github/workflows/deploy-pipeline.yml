@@ -9,20 +9,29 @@ on:
       delete_dev:
         type: boolean
         default: false
+      # A pull request from a fork: the commit to build, mirrored into a feature branch of this repository.
+      # Whenever this is set the run is a feature run: dev stack, a tenth of the questions, main's template and gates.
+      candidate_sha:
+        type: string
+        default: ''
+      candidate_branch:
+        type: string
+        default: ''
 
 permissions:
   contents: read
 
 concurrency:
-  group: deploy-${{ github.ref_name == 'main' && 'aiengg-tutor' || 'aiengg-tutor-dev' }}   # one deployment per stack at a time
+  group: deploy-${{ (github.ref_name == 'main' && inputs.candidate_sha == '') && 'aiengg-tutor' || 'aiengg-tutor-dev' }}   # one deployment per stack at a time
   cancel-in-progress: false
 
 env:
   # main deploys the class stack. Every feature branch deploys the one shared dev stack, never the class stack.
-  STACK: ${{ github.ref_name == 'main' && 'aiengg-tutor' || 'aiengg-tutor-dev' }}
+  STACK: ${{ (github.ref_name == 'main' && inputs.candidate_sha == '') && 'aiengg-tutor' || 'aiengg-tutor-dev' }}
   ECR_REPOSITORY: aiengg-tutor
+  CANDIDATE_SHA: ${{ inputs.candidate_sha || github.sha }}
   # A feature branch runs a tenth of the questions; main runs them all.
-  EVAL_LIMIT: ${{ github.ref_name == 'main' && '0' || '2' }}
+  EVAL_LIMIT: ${{ (github.ref_name == 'main' && inputs.candidate_sha == '') && '0' || '2' }}
   LAB_ROLE: instructor     # the pipeline acts for the instructor; student clones stay student-only
   AWS_REGION: ${{ vars.AWS_REGION }}
 
@@ -35,6 +44,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with: { ref: '${{ inputs.candidate_sha || github.sha }}', persist-credentials: false }
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm, cache-dependency-path: deploy/package-lock.json }
       - run: npm ci
@@ -57,6 +67,7 @@ jobs:
       url: ${{ steps.outputs.outputs.url }}
     steps:
       - uses: actions/checkout@v4
+        with: { ref: '${{ inputs.candidate_sha || github.sha }}', persist-credentials: false }
       - uses: aws-actions/configure-aws-credentials@v4
         with: { role-to-assume: '${{ vars.AWS_DEPLOY_ROLE_ARN }}', aws-region: '${{ vars.AWS_REGION }}' }
       - id: ecr
@@ -64,20 +75,20 @@ jobs:
       - name: Build and push the image
         id: image
         run: |
-          IMAGE="${{ steps.ecr.outputs.registry }}/$ECR_REPOSITORY:${GITHUB_SHA}"
+          IMAGE="${{ steps.ecr.outputs.registry }}/$ECR_REPOSITORY:${CANDIDATE_SHA}"
           # Image tags cannot be overwritten, so a re-run of the same commit reuses the image.
-          if aws ecr describe-images --repository-name "$ECR_REPOSITORY" --image-ids imageTag="$GITHUB_SHA" >/dev/null 2>&1; then
-            echo "Image for $GITHUB_SHA is already in ECR; reusing it."
+          if aws ecr describe-images --repository-name "$ECR_REPOSITORY" --image-ids imageTag="$CANDIDATE_SHA" >/dev/null 2>&1; then
+            echo "Image for $CANDIDATE_SHA is already in ECR; reusing it."
           else
             docker build -f deploy/Dockerfile -t "$IMAGE" .
             docker push "$IMAGE"
           fi
           echo "uri=$IMAGE" >> "$GITHUB_OUTPUT"
       # A branch cannot change the infrastructure: the template and the registry's public key always come from main.
-      - if: github.ref_name != 'main'
+      - if: github.ref_name != 'main' || inputs.candidate_sha != ''
         uses: actions/checkout@v4
         with: { ref: main, path: trusted }
-      - if: github.ref_name != 'main'
+      - if: github.ref_name != 'main' || inputs.candidate_sha != ''
         run: cp trusted/deploy/infra/stack.yaml deploy/infra/stack.yaml && cp trusted/deploy/mcp-gateway/registry.pub.pem deploy/mcp-gateway/registry.pub.pem
       - name: Deploy the stack
         run: |
@@ -90,15 +101,15 @@ jobs:
           PREFIX_LIST=$(aws ec2 describe-managed-prefix-lists --filters Name=prefix-list-name,Values=com.amazonaws.global.cloudfront.origin-facing --query 'PrefixLists[0].PrefixListId' --output text)
           aws cloudformation deploy --stack-name "$STACK" --template-file deploy/infra/stack.yaml \
             --capabilities CAPABILITY_IAM --role-arn "${{ vars.AWS_CLOUDFORMATION_ROLE_ARN }}" --no-fail-on-empty-changeset \
-            --parameter-overrides ImageUri="${{ steps.image.outputs.uri }}" AppVersion="${GITHUB_SHA::12}" \
-              OpenAiSecretArn="${{ vars.OPENAI_SECRET_ARN }}" StudentKeySha256="${{ vars.STUDENT_KEY_SHA256 }}" StsKeysSecretArn="${{ vars.STS_KEYS_SECRET_ARN }}" \
+            --parameter-overrides ImageUri="${{ steps.image.outputs.uri }}" AppVersion="${CANDIDATE_SHA::12}" \
+              OpenAiSecretArn="${{ (github.ref_name == 'main' && inputs.candidate_sha == '') && vars.OPENAI_SECRET_ARN || vars.OPENAI_SECRET_ARN_DEV || vars.OPENAI_SECRET_ARN }}" StudentKeySha256="${{ vars.STUDENT_KEY_SHA256 }}" StsKeysSecretArn="${{ vars.STS_KEYS_SECRET_ARN }}" \
               RegistryPublicKey="$(base64 -w0 deploy/mcp-gateway/registry.pub.pem)" CloudFrontPrefixListId="$PREFIX_LIST"
       - id: outputs
         run: echo "url=$(aws cloudformation describe-stacks --stack-name "$STACK" --query "Stacks[0].Outputs[?OutputKey=='ApiUrl'].OutputValue" --output text)" >> "$GITHUB_OUTPUT"
       - name: Wait until the new version answers
         run: |
           for i in $(seq 1 40); do
-            if curl -fsS "${{ steps.outputs.outputs.url }}/api/info" -H "Authorization: Bearer $STUDENT_API_KEY" -H "X-Student-Email: ${{ vars.CI_EMAIL }}" | grep -q "\"deployment\":\"${GITHUB_SHA::12}\""; then exit 0; fi
+            if curl -fsS "${{ steps.outputs.outputs.url }}/api/info" -H "Authorization: Bearer $STUDENT_API_KEY" -H "X-Student-Email: ${{ vars.CI_EMAIL }}" | grep -q "\"deployment\":\"${CANDIDATE_SHA::12}\""; then exit 0; fi
             sleep 15
           done
           echo "The new version did not come up" >&2; exit 1
@@ -112,20 +123,23 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with: { ref: '${{ inputs.candidate_sha || github.sha }}', persist-credentials: false }
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm, cache-dependency-path: deploy/package-lock.json }
       - run: npm ci
         working-directory: deploy
       # A branch is judged by main's gates and attack cases, not by its own copy of them.
-      - if: github.ref_name != 'main'
+      - if: github.ref_name != 'main' || inputs.candidate_sha != ''
         uses: actions/checkout@v4
         with: { ref: main, path: trusted }
-      - if: github.ref_name != 'main'
+      - if: github.ref_name != 'main' || inputs.candidate_sha != ''
         run: cp trusted/deploy/evals/gates.json trusted/deploy/evals/security-cases.json deploy/evals/
       - name: Evaluate candidate answers before deployment
         run: node deploy/evals/candidate.mjs --stage deterministic
         env:
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          # Feature runs execute code the instructor has not reviewed. Give them their own small-balance key by
+          # setting the secret OPENAI_API_KEY_DEV; until it exists they fall back to the class key.
+          OPENAI_API_KEY: ${{ (github.ref_name == 'main' && inputs.candidate_sha == '') && secrets.OPENAI_API_KEY || secrets.OPENAI_API_KEY_DEV || secrets.OPENAI_API_KEY }}
           CI_EMAIL: ${{ vars.CI_EMAIL }}
           LOG_SILENT: '1'
       - if: always()
@@ -139,6 +153,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with: { ref: '${{ inputs.candidate_sha || github.sha }}', persist-credentials: false }
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm, cache-dependency-path: deploy/package-lock.json }
       - run: npm ci
@@ -146,15 +161,17 @@ jobs:
       - uses: actions/download-artifact@v4
         with: { name: eval-deterministic, path: deploy/eval-output }
       # A branch is judged by main's gates and attack cases, not by its own copy of them.
-      - if: github.ref_name != 'main'
+      - if: github.ref_name != 'main' || inputs.candidate_sha != ''
         uses: actions/checkout@v4
         with: { ref: main, path: trusted }
-      - if: github.ref_name != 'main'
+      - if: github.ref_name != 'main' || inputs.candidate_sha != ''
         run: cp trusted/deploy/evals/gates.json trusted/deploy/evals/security-cases.json deploy/evals/
       - name: Judge candidate answers before deployment
         run: node deploy/evals/candidate.mjs --stage judge
         env:
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          # Feature runs execute code the instructor has not reviewed. Give them their own small-balance key by
+          # setting the secret OPENAI_API_KEY_DEV; until it exists they fall back to the class key.
+          OPENAI_API_KEY: ${{ (github.ref_name == 'main' && inputs.candidate_sha == '') && secrets.OPENAI_API_KEY || secrets.OPENAI_API_KEY_DEV || secrets.OPENAI_API_KEY }}
           CI_EMAIL: ${{ vars.CI_EMAIL }}
           LOG_SILENT: '1'
       - if: always()
