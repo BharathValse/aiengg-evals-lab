@@ -5,6 +5,7 @@ name: Pull request checks
 on:
   pull_request:
     branches: [main, 'feature/**']
+    types: [opened, synchronize, reopened, ready_for_review, edited]
 
 permissions:
   contents: read
@@ -20,6 +21,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm, cache-dependency-path: deploy/package-lock.json }
       - run: npm ci

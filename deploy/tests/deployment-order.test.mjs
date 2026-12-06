@@ -23,13 +23,22 @@ test('eval jobs use candidate code and real provider credentials without product
 });
 
 const trigger = fs.readFileSync(new URL('../../.github/workflows/deploy-tutor.yml', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
-test('a push and a merged pull request both deploy, once, through the pipeline as it stands on main', () => {
+test('direct pushes and merged PR pushes always reach the trusted deployment pipeline', () => {
   assert.ok(trigger.includes("  push:\n    branches: [main, 'feature/**']"));
-  assert.ok(trigger.includes("  pull_request_target:\n    types: [closed]\n    branches: [main, 'feature/**']"));
   assert.ok(trigger.includes('uses: coding-parrot/aiengg-evals-lab/.github/workflows/deploy-pipeline.yml@main'));
-  assert.ok(trigger.includes("needs: route\n    if: needs.route.outputs.run == 'true'"));
-  assert.ok(trigger.includes('[ "$MERGED" = "true" ] || run=false'));   // closed without merging deploys nothing
-  assert.ok(trigger.includes('merge_commit_sha == '));                  // a merge's own push is left to the pull-request hook
+  // Never discard a merge's push in favour of another event that may not start.
+  assert.doesNotMatch(trigger, /pull_request_target:|pull_request:|merge_commit_sha|needs: route|paths(?:-ignore)?:/);
+  assert.ok(trigger.includes("if: github.repository == 'coding-parrot/aiengg-evals-lab'"));
+  assert.ok(trigger.includes("github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/feature/')"));
+});
+test('PRs from forks get checks on opening and updates, without deployment credentials', () => {
+  const checks = fs.readFileSync(new URL('../../.github/workflows/pr-checks.yml', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+  assert.ok(checks.includes("  pull_request:\n    branches: [main, 'feature/**']"));
+  assert.ok(checks.includes('types: [opened, synchronize, reopened, ready_for_review, edited]'));
+  assert.ok(checks.includes('contents: read'));
+  assert.ok(checks.includes('persist-credentials: false'));
+  assert.ok(checks.includes('run: npm test'));
+  assert.doesNotMatch(checks, /pull_request_target:|secrets\.|secrets:|id-token:|configure-aws-credentials|deploy-pipeline|paths(?:-ignore)?:/);
 });
 test("a feature branch gets the dev stack, a tenth of the questions, and main's template and gates", () => {
   assert.ok(workflow.includes("STACK: ${{ github.ref_name == 'main' && 'aiengg-tutor' || 'aiengg-tutor-dev' }}"));
