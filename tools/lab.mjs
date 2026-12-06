@@ -29,7 +29,11 @@ try{
     console.log(JSON.stringify({url:cohortUrl('/'),health:await response.json(),access:await cohortCall('/api/info')},null,2));
   }else if(command==='ask'){
     if(!args.length)throw new Error('Usage: node tools/lab.mjs ask "Your question"');
-    const result=await cohortCall('/api/bot',{query:args.join(' ')});
+    const promptFile=process.env.COHORT_PROMPT_FILE;
+    const customPrompt=promptFile?await fs.readFile(new URL('../'+promptFile,import.meta.url),'utf8'):null;
+    const payload={query:args.join(' ')};
+    if(customPrompt!==null)payload.system_prompt=customPrompt;
+    const result=await cohortCall('/api/bot',payload);
     const dir=new URL('../artifacts/checkpoint-0/',import.meta.url);await fs.mkdir(dir,{recursive:true});
     const filename=new Date().toISOString().replaceAll(':','-')+'.json';
     await fs.writeFile(new URL(filename,dir),JSON.stringify(result,null,2)+'\n');
