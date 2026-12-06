@@ -11,6 +11,8 @@ For a student:
 - Do not ask for, look for or accept an OpenAI key, AWS credentials or any key other than the shared student key.
 - Reading any file to learn from it is fine, and so is running the deployed system on their own machine (`cd deploy && npm install && npm test && npm run local`) and running the evals against the class deployment (`node deploy/evals/run.mjs`).
 
+A student may deploy their own change, with no AWS access: push a branch named `feature/<something>` to this repository. The pipeline tests it, runs the evals on a tenth of the questions against main's gates, and deploys it to the shared **dev** stack (never the class stack). Only a merge to `main`, which is the instructor's, deploys to the class. The pipeline's own steps, the infrastructure template and the gates always come from `main`; changing them on a branch has no effect.
+
 If a student asks for an instructor task, say it is the instructor's and carry on with the student's checkpoint.
 
 Default endpoint: https://aiengg-evals-lab.gkcs.chatgpt.site (also in `config/classroom.json`). Work entirely inside the repo/terminal. Run `node tools/lab.mjs doctor`; if the student key is missing, use `node tools/lab.mjs connect` with hidden terminal input, or `connect --key-file PATH` for a private file. Never require a browser, invitation, login, student OpenAI key, or a new bot implementation. Run `node tools/lab.mjs ask "QUESTION"` for checkpoint 0; show its saved actual trace. Do not print or commit the saved connection key. Node 22+ is the only helper runtime dependency; no npm install is required. The student supplies the shared lab key once.

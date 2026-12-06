@@ -1,10 +1,13 @@
 # Evaluate the candidate checkout before deploying: deterministic checks, then Decisions as a judge.
 # A failed gate leaves production untouched. There is no evaluation-triggered rollback.
+
+# main deploys the class stack. A push to any feature/** branch deploys the shared dev stack, with no AWS
+# access needed by the person pushing. The steps live in deploy-pipeline.yml and always run as written on main.
 name: Deploy tutor to AWS
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'feature/**']
     paths:
       - 'deploy/**'
       - 'tools/decisions.mjs'
@@ -15,140 +18,18 @@ on:
       - 'samples/sanitized-source-cards.json'
       - 'samples/benchmark.draft.json'
       - 'config/judge-questions.json'
-      - '.github/workflows/deploy-tutor.yml'
+      - '.github/workflows/**'
+  schedule:
+    - cron: '30 20 * * *'    # 02:00 India time: remove the idle dev stack
   workflow_dispatch:
 
 permissions:
   contents: read
-
-concurrency:
-  group: deploy-tutor      # one deployment at a time; a new push waits for the running one
-  cancel-in-progress: false
-
-env:
-  STACK: aiengg-tutor
-  LAB_ROLE: instructor     # the pipeline acts for the instructor; student clones stay student-only
-  AWS_REGION: ${{ vars.AWS_REGION }}
+  id-token: write
 
 jobs:
-  test:
-    name: Unit and integration tests
-    # Only the instructor's repository deploys. In a student's fork every job is skipped.
-    if: github.repository == 'coding-parrot/aiengg-evals-lab'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 22, cache: npm, cache-dependency-path: deploy/package-lock.json }
-      - run: npm ci
-        working-directory: deploy
-      # Whole system on the runner: embedded Postgres, an SQS stand-in, a scripted model. Includes the
-      # two-containers-per-student limit, every gateway check, and that the signed registry pins this code.
-      - run: npm test
-        working-directory: deploy
-      - run: node --test tools/checks.test.mjs
-
-  deploy:
-    name: Build and deploy
-    needs: [test, evals-deterministic, evals-judge]
-    permissions:
-      contents: read
-      id-token: write      # AWS access exists only after both eval jobs pass
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    outputs:
-      url: ${{ steps.outputs.outputs.url }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: aws-actions/configure-aws-credentials@v4
-        with: { role-to-assume: '${{ vars.AWS_DEPLOY_ROLE_ARN }}', aws-region: '${{ vars.AWS_REGION }}' }
-      - id: ecr
-        uses: aws-actions/amazon-ecr-login@v2
-      - name: Build and push the image
-        id: image
-        run: |
-          IMAGE="${{ steps.ecr.outputs.registry }}/$STACK:${GITHUB_SHA}"
-          # Image tags cannot be overwritten, so a re-run of the same commit reuses the image.
-          if aws ecr describe-images --repository-name "$STACK" --image-ids imageTag="$GITHUB_SHA" >/dev/null 2>&1; then
-            echo "Image for $GITHUB_SHA is already in ECR; reusing it."
-          else
-            docker build -f deploy/Dockerfile -t "$IMAGE" .
-            docker push "$IMAGE"
-          fi
-          echo "uri=$IMAGE" >> "$GITHUB_OUTPUT"
-      - name: Copy the provider key into Secrets Manager
-        env:
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-        run: |
-          if [ -z "$OPENAI_API_KEY" ]; then echo "::error::Repository secret OPENAI_API_KEY is not set."; exit 1; fi
-          aws secretsmanager put-secret-value --secret-id "${{ vars.OPENAI_SECRET_ARN }}" --secret-string "$OPENAI_API_KEY" >/dev/null
-      - name: Deploy the stack
-        run: |
-          # A first creation that failed leaves a stack that cannot be updated; remove it and start clean.
-          STATUS=$(aws cloudformation describe-stacks --stack-name "$STACK" --query 'Stacks[0].StackStatus' --output text 2>/dev/null || true)
-          if [ "$STATUS" = "ROLLBACK_COMPLETE" ]; then
-            aws cloudformation delete-stack --stack-name "$STACK" --role-arn "${{ vars.AWS_CLOUDFORMATION_ROLE_ARN }}"
-            aws cloudformation wait stack-delete-complete --stack-name "$STACK"
-          fi
-          PREFIX_LIST=$(aws ec2 describe-managed-prefix-lists --filters Name=prefix-list-name,Values=com.amazonaws.global.cloudfront.origin-facing --query 'PrefixLists[0].PrefixListId' --output text)
-          aws cloudformation deploy --stack-name "$STACK" --template-file deploy/infra/stack.yaml \
-            --capabilities CAPABILITY_IAM --role-arn "${{ vars.AWS_CLOUDFORMATION_ROLE_ARN }}" --no-fail-on-empty-changeset \
-            --parameter-overrides ImageUri="${{ steps.image.outputs.uri }}" AppVersion="${GITHUB_SHA::12}" \
-              OpenAiSecretArn="${{ vars.OPENAI_SECRET_ARN }}" StudentKeySha256="${{ vars.STUDENT_KEY_SHA256 }}" StsKeysSecretArn="${{ vars.STS_KEYS_SECRET_ARN }}" \
-              RegistryPublicKey="$(base64 -w0 deploy/mcp-gateway/registry.pub.pem)" CloudFrontPrefixListId="$PREFIX_LIST"
-      - id: outputs
-        run: echo "url=$(aws cloudformation describe-stacks --stack-name "$STACK" --query "Stacks[0].Outputs[?OutputKey=='ApiUrl'].OutputValue" --output text)" >> "$GITHUB_OUTPUT"
-      - name: Wait until the new version answers
-        run: |
-          for i in $(seq 1 40); do
-            if curl -fsS "${{ steps.outputs.outputs.url }}/api/info" -H "Authorization: Bearer $STUDENT_API_KEY" -H "X-Student-Email: ${{ vars.CI_EMAIL }}" | grep -q "\"deployment\":\"${GITHUB_SHA::12}\""; then exit 0; fi
-            sleep 15
-          done
-          echo "The new version did not come up" >&2; exit 1
-        env:
-          STUDENT_API_KEY: ${{ secrets.STUDENT_API_KEY }}
-
-  evals-deterministic:
-    name: 'Evals 1: deterministic checks'
-    needs: test
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 22, cache: npm, cache-dependency-path: deploy/package-lock.json }
-      - run: npm ci
-        working-directory: deploy
-      - name: Evaluate candidate answers before deployment
-        run: node deploy/evals/candidate.mjs --stage deterministic
-        env:
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          CI_EMAIL: ${{ vars.CI_EMAIL }}
-          LOG_SILENT: '1'
-      - if: always()
-        uses: actions/upload-artifact@v4
-        with: { name: eval-deterministic, path: deploy/eval-output, if-no-files-found: ignore }
-
-  evals-judge:
-    name: 'Evals 2: Decisions API as judge'
-    needs: evals-deterministic       # judge the saved candidate answers only after stage 1 passes
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 22, cache: npm, cache-dependency-path: deploy/package-lock.json }
-      - run: npm ci
-        working-directory: deploy
-      - uses: actions/download-artifact@v4
-        with: { name: eval-deterministic, path: deploy/eval-output }
-      - name: Judge candidate answers before deployment
-        run: node deploy/evals/candidate.mjs --stage judge
-        env:
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          CI_EMAIL: ${{ vars.CI_EMAIL }}
-          LOG_SILENT: '1'
-      - if: always()
-        uses: actions/upload-artifact@v4
-        with: { name: eval-judge, path: deploy/eval-output, if-no-files-found: ignore }
+  pipeline:
+    uses: coding-parrot/aiengg-evals-lab/.github/workflows/deploy-pipeline.yml@main
+    with:
+      delete_dev: ${{ github.event_name == 'schedule' }}
+    secrets: inherit

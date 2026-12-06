@@ -5,14 +5,14 @@ import { pathToFileURL } from 'node:url';
 import { startStack } from '../local/stack.mjs';
 import { runPipeline } from './run.mjs';
 
-export async function evaluateCandidate({ stage, providerKey, email, version, out = 'deploy/eval-output', start = startStack, evaluate = runPipeline }) {
+export async function evaluateCandidate({ stage, providerKey, email, version, limit = Number(process.env.EVAL_LIMIT ?? 0), out = 'deploy/eval-output', start = startStack, evaluate = runPipeline }) {
   if (!['deterministic', 'judge'].includes(stage)) throw new Error('Choose --stage deterministic or judge');
   if (!providerKey?.trim()) throw new Error('OPENAI_API_KEY is required: release evals must use the real provider');
   if (!email || !version) throw new Error('CI_EMAIL and candidate commit version are required');
   const stack = await start({ providerKey, studentKey: randomBytes(32).toString('base64url'), version });
   try {
     if (stack.usingFakeProvider) throw new Error('Refusing to release from simulated model evaluations');
-    return await evaluate({ url: stack.url, key: stack.studentKey, email, stage, out });
+    return await evaluate({ url: stack.url, key: stack.studentKey, email, stage, out, limit });
   } finally {
     await stack.stop();
   }
