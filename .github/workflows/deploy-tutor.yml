@@ -1,10 +1,13 @@
-# Every deployment of the tutor runs the evals, in order: deterministic checks, then Decisions as a judge.
-# A failed gate puts the previous version back.
+# Evaluate the candidate checkout before deploying: deterministic checks, then Decisions as a judge.
+# A failed gate leaves production untouched. There is no evaluation-triggered rollback.
+
+# main deploys the class stack. A push to any feature/** branch deploys the shared dev stack, with no AWS
+# access needed by the person pushing. The steps live in deploy-pipeline.yml and always run as written on main.
 name: Deploy tutor to AWS
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'feature/**']
     paths:
       - 'deploy/**'
       - 'tools/decisions.mjs'
@@ -15,153 +18,18 @@ on:
       - 'samples/sanitized-source-cards.json'
       - 'samples/benchmark.draft.json'
       - 'config/judge-questions.json'
-      - '.github/workflows/deploy-tutor.yml'
+      - '.github/workflows/**'
+  schedule:
+    - cron: '30 20 * * *'    # 02:00 India time: remove the idle dev stack
   workflow_dispatch:
 
 permissions:
-  id-token: write          # short-lived AWS credentials through OIDC; no AWS keys are stored in GitHub
   contents: read
-
-concurrency:
-  group: deploy-tutor      # one deployment at a time; a new push waits for the running one
-  cancel-in-progress: false
-
-env:
-  STACK: aiengg-tutor
-  AWS_REGION: ${{ vars.AWS_REGION }}
+  id-token: write
 
 jobs:
-  test:
-    name: Unit and integration tests
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 22, cache: npm, cache-dependency-path: deploy/package-lock.json }
-      - run: npm ci
-        working-directory: deploy
-      # Whole system on the runner: embedded Postgres, an SQS stand-in, a scripted model. Includes the
-      # two-containers-per-student limit, every gateway check, and that the signed registry pins this code.
-      - run: npm test
-        working-directory: deploy
-      - run: node --test tools/checks.test.mjs
-
-  deploy:
-    name: Build and deploy
-    needs: test
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    outputs:
-      url: ${{ steps.outputs.outputs.url }}
-      previous_image: ${{ steps.previous.outputs.image }}
-      previous_version: ${{ steps.previous.outputs.version }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: aws-actions/configure-aws-credentials@v4
-        with: { role-to-assume: '${{ vars.AWS_DEPLOY_ROLE_ARN }}', aws-region: '${{ vars.AWS_REGION }}' }
-      - id: ecr
-        uses: aws-actions/amazon-ecr-login@v2
-      - name: Remember the version that is live now (for rollback)
-        id: previous
-        run: |
-          q() { aws cloudformation describe-stacks --stack-name "$STACK" --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue" --output text 2>/dev/null || true; }
-          echo "image=$(q ImageUri)" >> "$GITHUB_OUTPUT"
-          echo "version=$(q AppVersion)" >> "$GITHUB_OUTPUT"
-      - name: Build and push the image
-        id: image
-        run: |
-          IMAGE="${{ steps.ecr.outputs.registry }}/$STACK:${GITHUB_SHA}"
-          # Image tags cannot be overwritten, so a re-run of the same commit reuses the image.
-          if aws ecr describe-images --repository-name "$STACK" --image-ids imageTag="$GITHUB_SHA" >/dev/null 2>&1; then
-            echo "Image for $GITHUB_SHA is already in ECR; reusing it."
-          else
-            docker build -f deploy/Dockerfile -t "$IMAGE" .
-            docker push "$IMAGE"
-          fi
-          echo "uri=$IMAGE" >> "$GITHUB_OUTPUT"
-      - name: Copy the provider key into Secrets Manager
-        env:
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-        run: |
-          if [ -z "$OPENAI_API_KEY" ]; then echo "::error::Repository secret OPENAI_API_KEY is not set."; exit 1; fi
-          aws secretsmanager put-secret-value --secret-id "${{ vars.OPENAI_SECRET_ARN }}" --secret-string "$OPENAI_API_KEY" >/dev/null
-      - name: Deploy the stack
-        run: |
-          # A first creation that failed leaves a stack that cannot be updated; remove it and start clean.
-          STATUS=$(aws cloudformation describe-stacks --stack-name "$STACK" --query 'Stacks[0].StackStatus' --output text 2>/dev/null || true)
-          if [ "$STATUS" = "ROLLBACK_COMPLETE" ]; then
-            aws cloudformation delete-stack --stack-name "$STACK" --role-arn "${{ vars.AWS_CLOUDFORMATION_ROLE_ARN }}"
-            aws cloudformation wait stack-delete-complete --stack-name "$STACK"
-          fi
-          PREFIX_LIST=$(aws ec2 describe-managed-prefix-lists --filters Name=prefix-list-name,Values=com.amazonaws.global.cloudfront.origin-facing --query 'PrefixLists[0].PrefixListId' --output text)
-          aws cloudformation deploy --stack-name "$STACK" --template-file deploy/infra/stack.yaml \
-            --capabilities CAPABILITY_IAM --role-arn "${{ vars.AWS_CLOUDFORMATION_ROLE_ARN }}" --no-fail-on-empty-changeset \
-            --parameter-overrides ImageUri="${{ steps.image.outputs.uri }}" AppVersion="${GITHUB_SHA::12}" \
-              OpenAiSecretArn="${{ vars.OPENAI_SECRET_ARN }}" StudentKeySha256="${{ vars.STUDENT_KEY_SHA256 }}" StsKeysSecretArn="${{ vars.STS_KEYS_SECRET_ARN }}" \
-              RegistryPublicKey="$(base64 -w0 deploy/mcp-gateway/registry.pub.pem)" CloudFrontPrefixListId="$PREFIX_LIST"
-      - id: outputs
-        run: echo "url=$(aws cloudformation describe-stacks --stack-name "$STACK" --query "Stacks[0].Outputs[?OutputKey=='ApiUrl'].OutputValue" --output text)" >> "$GITHUB_OUTPUT"
-      - name: Wait until the new version answers
-        run: |
-          for i in $(seq 1 40); do
-            if curl -fsS "${{ steps.outputs.outputs.url }}/api/info" -H "Authorization: Bearer $STUDENT_API_KEY" -H "X-Student-Email: ${{ vars.CI_EMAIL }}" | grep -q "\"deployment\":\"${GITHUB_SHA::12}\""; then exit 0; fi
-            sleep 15
-          done
-          echo "The new version did not come up" >&2; exit 1
-        env:
-          STUDENT_API_KEY: ${{ secrets.STUDENT_API_KEY }}
-
-  evals-deterministic:
-    name: 'Evals 1: deterministic checks'
-    needs: deploy
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 22 }
-      - run: node deploy/evals/run.mjs --stage deterministic --url "${{ needs.deploy.outputs.url }}" --email "${{ vars.CI_EMAIL }}"
-        env:
-          STUDENT_API_KEY: ${{ secrets.STUDENT_API_KEY }}
-      - if: always()
-        uses: actions/upload-artifact@v4
-        with: { name: eval-deterministic, path: deploy/eval-output, if-no-files-found: ignore }
-
-  evals-judge:
-    name: 'Evals 2: Decisions API as judge'
-    needs: [deploy, evals-deterministic]       # runs only after the deterministic stage passed
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 22 }
-      - uses: actions/download-artifact@v4
-        with: { name: eval-deterministic, path: deploy/eval-output }
-      - run: node deploy/evals/run.mjs --stage judge --url "${{ needs.deploy.outputs.url }}" --email "${{ vars.CI_EMAIL }}"
-        env:
-          STUDENT_API_KEY: ${{ secrets.STUDENT_API_KEY }}
-      - if: always()
-        uses: actions/upload-artifact@v4
-        with: { name: eval-judge, path: deploy/eval-output, if-no-files-found: ignore }
-
-  rollback:
-    name: Roll back
-    needs: [deploy, evals-deterministic, evals-judge]
-    if: ${{ always() && needs.deploy.result == 'success' && (needs.evals-deterministic.result != 'success' || needs.evals-judge.result != 'success') }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - uses: aws-actions/configure-aws-credentials@v4
-        with: { role-to-assume: '${{ vars.AWS_DEPLOY_ROLE_ARN }}', aws-region: '${{ vars.AWS_REGION }}' }
-      - name: Put the previous version back
-        run: |
-          if [ -z "${{ needs.deploy.outputs.previous_image }}" ] || [ "${{ needs.deploy.outputs.previous_image }}" = "None" ]; then
-            echo "::error::Evals failed on the first deployment; there is no earlier version to return to."; exit 1
-          fi
-          aws cloudformation deploy --stack-name "$STACK" --template-file deploy/infra/stack.yaml \
-            --capabilities CAPABILITY_IAM --role-arn "${{ vars.AWS_CLOUDFORMATION_ROLE_ARN }}" --no-fail-on-empty-changeset \
-            --parameter-overrides ImageUri="${{ needs.deploy.outputs.previous_image }}" AppVersion="${{ needs.deploy.outputs.previous_version }}"
-          echo "::error::Eval gates failed. Rolled back to ${{ needs.deploy.outputs.previous_version }}."; exit 1
+  pipeline:
+    uses: coding-parrot/aiengg-evals-lab/.github/workflows/deploy-pipeline.yml@main
+    with:
+      delete_dev: ${{ github.event_name == 'schedule' }}
+    secrets: inherit

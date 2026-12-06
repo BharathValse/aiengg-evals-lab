@@ -23,7 +23,7 @@ import { fakeSqs } from './fake-sqs.mjs';
 const up = (server, port = 0) => new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, '127.0.0.1', () => resolve(server.address().port)); });
 const down = server => new Promise(resolve => { server.closeAllConnections?.(); server.close(() => resolve()); });
 
-export async function startStack({ providerKey = process.env.OPENAI_API_KEY, studentKey = 'local-student-key-0123456789abcdef', publicPort = 0, env = {}, courseTools, papersSearch, registryEdit } = {}) {
+export async function startStack({ providerKey = process.env.OPENAI_API_KEY, studentKey = 'local-student-key-0123456789abcdef', publicPort = 0, env = {}, courseTools, papersSearch, registryEdit, version = 'local' } = {}) {
   Object.assign(process.env, env);
   const closers = [];
   // Postgres: DATABASE_URL if one is given (CI service container), else an embedded server in a temp folder.
@@ -66,10 +66,10 @@ export async function startStack({ providerKey = process.env.OPENAI_API_KEY, stu
   closers.push(() => down(mcpGateway), () => down(llmGateway));
 
   const launcher = localLauncher();
-  const gateway = createServerGateway({ pool, queue, launcher, privateKey: sts.privateKey, publicKey: sts.publicKey, studentKeySha256: createHash('sha256').update(studentKey).digest('hex'), resultsQueueUrl, llmUrl: `http://127.0.0.1:${llmPort}`, config, version: 'local' });
+  const gateway = createServerGateway({ pool, queue, launcher, privateKey: sts.privateKey, publicKey: sts.publicKey, studentKeySha256: createHash('sha256').update(studentKey).digest('hex'), resultsQueueUrl, llmUrl: `http://127.0.0.1:${llmPort}`, config, version });
   const internalPort = await up(gateway.internalServer);
   // What an agent container is told about the world (see launcher.mjs: it gets nothing else).
-  Object.assign(process.env, { SERVER_INTERNAL_URL: `http://127.0.0.1:${internalPort}`, LLM_GATEWAY_URL: `http://127.0.0.1:${llmPort}`, MCP_GATEWAY_URL: `http://127.0.0.1:${mcpPort}`, RESULTS_QUEUE_URL: resultsQueueUrl, APP_VERSION: 'local' });
+  Object.assign(process.env, { SERVER_INTERNAL_URL: `http://127.0.0.1:${internalPort}`, LLM_GATEWAY_URL: `http://127.0.0.1:${llmPort}`, MCP_GATEWAY_URL: `http://127.0.0.1:${mcpPort}`, RESULTS_QUEUE_URL: resultsQueueUrl, APP_VERSION: version });
   const port = await up(gateway.publicServer, publicPort);
   gateway.start();
   closers.push(async () => { await gateway.stop(); launcher.stopAll(); await down(gateway.publicServer); await down(gateway.internalServer); });

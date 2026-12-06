@@ -38,6 +38,8 @@ export function buildRegistry(existing, discovered, enable = []) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const { requireInstructor } = await import('../../tools/role.mjs');
+  requireInstructor('Signing the MCP tool registry');
   const arg = name => (process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : undefined);
   const file = new URL('./registry.json', import.meta.url), keyFile = new URL('../private-data/registry-signing-key.pem', import.meta.url), pubFile = new URL('./registry.pub.pem', import.meta.url);
   // By default the servers are started here from the repo's own code, so what gets pinned is what gets deployed.

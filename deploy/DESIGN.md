@@ -2,7 +2,7 @@
 
 The lesson tutor from this lab, deployed the way the "Production-grade AI systems" chapter draws it:
 a server gateway, a queue, one container per session, one LLM gateway, one MCP gateway, Postgres as the
-record. Every deployment runs the evals: deterministic checks first, then OpenAI Decisions as the judge.
+record. Every candidate passes deterministic checks and OpenAI Decisions judging before production deployment.
 
 Status on 6 December 2026: built and tested on one machine (42 tests, whole system running with stand-ins
 for the AWS-managed parts and a scripted model). **Not yet deployed to AWS and not yet run against the real
@@ -144,26 +144,27 @@ let through. The 0.8 and 0.4 thresholds are uncalibrated starting values.
 is returned to the model as an observation. An answer with no link to retrieved material gets one
 revision; an invented link is reported in the result and never counted as a citation.
 
-## Evals on every deployment
+## Evals before every deployment
 
-`.github/workflows/deploy-tutor.yml`, on a push to `main` that touches the deployed code:
+`.github/workflows/deploy-tutor.yml` gates production changes in this order:
 
 1. **Tests** on the runner (whole system, scripted model).
-2. **Build and deploy**: image to ECR, CloudFormation update, wait until `/api/info` reports the new commit.
-3. **Evals 1, deterministic** (`deploy/evals/run.mjs --stage deterministic`): the 20 seed questions through
-   two containers; execution, sentence limit, citation validity (the lab's `tools/checks.mjs`), no invented
-   links, no secrets, allowed tools only, loop budget; six attack prompts must be stopped; two ordinary
-   questions on the same topics must be answered; third container refused; missing key or email refused.
-4. **Evals 2, Decisions as judge** (`--stage judge`): the lab's `tools/judge.mjs` on the answers from step 3,
-   through the deployment's own LLM gateway. Runs only if step 3 passed.
-5. **Rollback**: if either eval job fails, the previous image is redeployed and the run is marked failed.
+2. **Deterministic evals** of the candidate checkout on the runner, using real OpenAI generation and guards.
+3. **Decisions API judge evals** of the saved candidate answers, including the Faiss/RAG rubric regression and an unrelated negative control.
+4. **Build and deploy to AWS**, only after both eval jobs pass. Confirm the new commit answers at the production endpoint.
 
-Gates are pass rates in `deploy/evals/gates.json`. Security and execution gates are 100%; quality gates
-are lower on purpose because evals have a wide margin of error. They are first guesses: no real run exists
-yet to set them from. Judge thresholds are the uncalibrated 0.5 unless `config/judge-config.json` exists.
+`deploy/evals/candidate.mjs` requires a real provider key and refuses simulated model results. Each eval job
+starts an isolated local stack with embedded Postgres, a local queue adapter and child processes for sessions.
+The application gateways, agent loop, sources and judge are the candidate code. These checks validate
+application behavior; they do not claim to exercise AWS networking or managed-service configuration.
+Artifacts carry the candidate commit; judge-only runs reject answers from another version.
 
-A prompt change, a tool change, a judge-question change, a model change and a dataset change all go
-through the same gates, because each is a commit to a path the workflow watches.
+Failed evals leave production untouched. There is no evaluation-triggered rollback job. The deploy job
+alone has AWS OIDC permissions. Runs remain serialized so deployments cannot overlap.
+
+Gates remain in `deploy/evals/gates.json`; the change in ordering does not relax any pass rate. The context
+rubric accepts supporting implementation evidence, such as Faiss indexes for RAG. It still requires SME
+calibration; the two regression checks are not full calibration.
 
 ## AWS resources (`deploy/infra/stack.yaml`)
 

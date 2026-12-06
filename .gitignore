@@ -11,5 +11,6 @@ instructor-source-register*
 Thumbs.db
 config/database.connection.local.json
 config/student.connection.local.json
+config/instructor.local.json
 *.private.json
 instructor-discussion-source-register*

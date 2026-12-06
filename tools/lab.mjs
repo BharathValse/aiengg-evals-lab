@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import {randomUUID} from 'node:crypto';
+import {role} from './role.mjs';
 import {cohortCall,cohortUrl} from './env.mjs';
 const [command,...args]=process.argv.slice(2);
 const config=new URL('../config/student.connection.local.json',import.meta.url);
@@ -48,6 +49,7 @@ async function checkConnection() {
   });
   if (!response.ok) throw new Error('Lab health HTTP ' + response.status);
   return {
+    role: role(),
     url: cohortUrl('/'),
     health: await response.json(),
     access: await cohortCall('/api/info'),

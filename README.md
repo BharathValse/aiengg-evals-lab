@@ -6,6 +6,20 @@ Use the repo directly in Claude, Codex or your IDE. No browser, student OpenAI k
 
 **Public API: [https://aiengg-evals-lab.gkcs.chatgpt.site](https://aiengg-evals-lab.gkcs.chatgpt.site)**. Already configured in [config/classroom.json](config/classroom.json).
 
+**You are a student here.** Every clone of this repository is a student's by default: you use the shared student key and your own email, and you never need an OpenAI key, an AWS account or any other credential. Deployment, hosting and class administration are the instructor's and are switched off in a fresh clone.
+
+## Deploy your own change
+
+Push a branch named `feature/<your-name>-<what>` to this repository. That is all: no AWS account, no keys.
+
+```bash
+git checkout -b feature/asha-shorter-answers
+git commit -am "Shorter answers"
+git push -u origin feature/asha-shorter-answers
+```
+
+GitHub Actions then runs the tests, the deterministic evals and the judge evals on your code, and if they pass deploys it to the shared **dev** deployment. The address is printed at the end of the "Build and deploy" job. The class deployment changes only when the instructor merges to `main`. The dev deployment is shared by everyone and is removed every night; the next push brings it back (about 15 minutes the first time).
+
 ## Start
 
 ```bash

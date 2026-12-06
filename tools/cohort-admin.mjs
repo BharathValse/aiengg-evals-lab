@@ -2,6 +2,8 @@ import './env.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import {Ledger} from './cohort-server.mjs';
+import {requireInstructor} from './role.mjs';
+requireInstructor('Managing class access');
 const [action,arg,expiry]=process.argv.slice(2);
 const dir=path.resolve(process.env.COHORT_STATE_DIR??'private-data/cohort-state');
 fs.mkdirSync(dir,{recursive:true,mode:0o700});
