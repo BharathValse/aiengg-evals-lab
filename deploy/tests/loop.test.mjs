@@ -1,7 +1,7 @@
 // The agent loop's budgets, with a scripted model and tools: no network, no clock tricks beyond a fake now().
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { runTask } from '../agent/loop.mjs';
+import { createToolListCache, runTask } from '../agent/loop.mjs';
 import { check, generateKeyPair, mint, requireScope } from '../shared/tokens.mjs';
 import { leaksInstructions, redact, scanForInjection } from '../shared/guard.mjs';
 
@@ -11,6 +11,20 @@ const fn = (name, args = {}) => ({ output: [{ type: 'function_call', call_id: `c
 const say = text => ({ output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] }], text, usage: { input_tokens: 1, output_tokens: 1 } });
 const found = { content: { results: [{ id: 'S01', title: 'RAG paper', url: 'https://arxiv.org/abs/2005.11401', text: 'RAG combines retrieval and generation.', citation_allowed: true }] } };
 const base = { query: 'What is RAG?', prompt: 'You are a tutor.', config, taskId: 't1' };
+
+test('tool discovery is cached after success and retried after failure', async () => {
+  let calls = 0;
+  const cached = createToolListCache(async () => {
+    calls++;
+    if (calls === 1) throw new Error('temporary discovery failure');
+    return toolList;
+  });
+  await assert.rejects(cached(), /temporary discovery failure/);
+  assert.equal((await cached()).tools.length, 1);
+  assert.equal((await cached()).tools.length, 1);
+  assert.equal(calls, 2);
+});
+
 
 test('max iterations: a model that never stops calling tools is cut off and asked to answer without them', async () => {
   let turns = 0, toolCalls = 0, lastHadTools;
