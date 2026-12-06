@@ -1,0 +1,573 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  AIEngg tutor on AWS. Server gateway -> SQS -> one Fargate task per session -> one LLM gateway and one
+  MCP gateway. Postgres (RDS) is the system of record. HTTPS through CloudFront's default domain.
+
+Parameters:
+  ImageUri:
+    Type: String
+    Description: Container image for every service (the pipeline passes the tag it just pushed).
+  AppVersion:
+    Type: String
+    Default: dev
+    Description: Git commit of the running code. Shown in /api/info and in every eval result.
+  OpenAiSecretArn:
+    Type: String
+    Description: Secrets Manager secret holding the provider API key (plain string).
+  StudentKeySecretArn:
+    Type: String
+    Description: Secrets Manager secret holding the shared student API key (plain string).
+  StsKeysSecretArn:
+    Type: String
+    Description: Secrets Manager secret with JSON keys "private" and "public" (base64 PEM, Ed25519) for the token service.
+  RegistryPublicKey:
+    Type: String
+    Description: Base64 of the PEM public key that signs deploy/mcp-gateway/registry.json.
+  CloudFrontPrefixListId:
+    Type: String
+    Description: Id of the managed prefix list com.amazonaws.global.cloudfront.origin-facing in this region.
+  StudentEmails:
+    Type: String
+    Default: ''
+    Description: Optional comma-separated class list. Empty means any email is accepted with the shared key.
+  AgentModel:
+    Type: String
+    Default: gpt-6-luna
+  JudgeModel:
+    Type: String
+    Default: gpt-6-luna
+  MaxActiveContainersPerStudent:
+    Type: Number
+    Default: 2
+
+Conditions:
+  HasEmailList: !Not [!Equals [!Ref StudentEmails, '']]
+
+Resources:
+  # ---------------------------------------------------------------- network ----------------------------
+  # Public subnets for Fargate (no NAT gateway to pay for; security groups allow no inbound from the
+  # internet except CloudFront -> load balancer). Private subnets, with no route out, for the database.
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.42.0.0/16
+      EnableDnsHostnames: true
+      EnableDnsSupport: true
+      Tags: [{ Key: Name, Value: !Ref 'AWS::StackName' }]
+  Igw:
+    Type: AWS::EC2::InternetGateway
+  IgwAttach:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties: { VpcId: !Ref Vpc, InternetGatewayId: !Ref Igw }
+  PublicA:
+    Type: AWS::EC2::Subnet
+    Properties: { VpcId: !Ref Vpc, CidrBlock: 10.42.0.0/20, AvailabilityZone: !Select [0, !GetAZs ''], MapPublicIpOnLaunch: true }
+  PublicB:
+    Type: AWS::EC2::Subnet
+    Properties: { VpcId: !Ref Vpc, CidrBlock: 10.42.16.0/20, AvailabilityZone: !Select [1, !GetAZs ''], MapPublicIpOnLaunch: true }
+  PrivateA:
+    Type: AWS::EC2::Subnet
+    Properties: { VpcId: !Ref Vpc, CidrBlock: 10.42.128.0/20, AvailabilityZone: !Select [0, !GetAZs ''] }
+  PrivateB:
+    Type: AWS::EC2::Subnet
+    Properties: { VpcId: !Ref Vpc, CidrBlock: 10.42.144.0/20, AvailabilityZone: !Select [1, !GetAZs ''] }
+  PublicRoutes:
+    Type: AWS::EC2::RouteTable
+    Properties: { VpcId: !Ref Vpc }
+  PublicDefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: IgwAttach
+    Properties: { RouteTableId: !Ref PublicRoutes, DestinationCidrBlock: 0.0.0.0/0, GatewayId: !Ref Igw }
+  PublicARoute:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: { SubnetId: !Ref PublicA, RouteTableId: !Ref PublicRoutes }
+  PublicBRoute:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: { SubnetId: !Ref PublicB, RouteTableId: !Ref PublicRoutes }
+
+  # Who may talk to whom. An agent container accepts no connections at all; MCP servers accept only the
+  # MCP gateway; the database accepts only the services that need it (never the agent, never the LLM gateway).
+  AlbSg:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Load balancer, reachable only from CloudFront
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - { IpProtocol: tcp, FromPort: 80, ToPort: 80, SourcePrefixListId: !Ref CloudFrontPrefixListId }
+  ServerSg:
+    Type: AWS::EC2::SecurityGroup
+    Properties: { GroupDescription: Server gateway, VpcId: !Ref Vpc }
+  AgentSg:
+    Type: AWS::EC2::SecurityGroup
+    Properties: { GroupDescription: Agent session containers (no inbound), VpcId: !Ref Vpc }
+  LlmSg:
+    Type: AWS::EC2::SecurityGroup
+    Properties: { GroupDescription: LLM gateway, VpcId: !Ref Vpc }
+  McpGatewaySg:
+    Type: AWS::EC2::SecurityGroup
+    Properties: { GroupDescription: MCP gateway, VpcId: !Ref Vpc }
+  McpServersSg:
+    Type: AWS::EC2::SecurityGroup
+    Properties: { GroupDescription: MCP servers, VpcId: !Ref Vpc }
+  DbSg:
+    Type: AWS::EC2::SecurityGroup
+    Properties: { GroupDescription: Postgres, VpcId: !Ref Vpc }
+  ServerFromAlb:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties: { GroupId: !Ref ServerSg, IpProtocol: tcp, FromPort: 8080, ToPort: 8080, SourceSecurityGroupId: !Ref AlbSg }
+  ServerInternalFromAgent:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties: { GroupId: !Ref ServerSg, IpProtocol: tcp, FromPort: 8081, ToPort: 8081, SourceSecurityGroupId: !Ref AgentSg }
+  LlmFromServer:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties: { GroupId: !Ref LlmSg, IpProtocol: tcp, FromPort: 8082, ToPort: 8082, SourceSecurityGroupId: !Ref ServerSg }
+  LlmFromAgent:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties: { GroupId: !Ref LlmSg, IpProtocol: tcp, FromPort: 8082, ToPort: 8082, SourceSecurityGroupId: !Ref AgentSg }
+  McpGatewayFromAgent:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties: { GroupId: !Ref McpGatewaySg, IpProtocol: tcp, FromPort: 8083, ToPort: 8083, SourceSecurityGroupId: !Ref AgentSg }
+  McpServersFromGateway:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties: { GroupId: !Ref McpServersSg, IpProtocol: tcp, FromPort: 8091, ToPort: 8092, SourceSecurityGroupId: !Ref McpGatewaySg }
+  DbFromServer:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties: { GroupId: !Ref DbSg, IpProtocol: tcp, FromPort: 5432, ToPort: 5432, SourceSecurityGroupId: !Ref ServerSg }
+  DbFromMcpGateway:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties: { GroupId: !Ref DbSg, IpProtocol: tcp, FromPort: 5432, ToPort: 5432, SourceSecurityGroupId: !Ref McpGatewaySg }
+  DbFromMcpServers:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties: { GroupId: !Ref DbSg, IpProtocol: tcp, FromPort: 5432, ToPort: 5432, SourceSecurityGroupId: !Ref McpServersSg }
+
+  # ---------------------------------------------------------------- data -------------------------------
+  DbSubnets:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties: { DBSubnetGroupDescription: Private subnets for Postgres, SubnetIds: [!Ref PrivateA, !Ref PrivateB] }
+  Database:
+    Type: AWS::RDS::DBInstance
+    DeletionPolicy: Snapshot
+    UpdateReplacePolicy: Snapshot
+    Properties:
+      Engine: postgres
+      EngineVersion: '17.12'
+      DBInstanceClass: db.t4g.micro
+      AllocatedStorage: '20'
+      StorageType: gp3
+      StorageEncrypted: true
+      DBName: tutor
+      MasterUsername: tutor
+      ManageMasterUserPassword: true
+      PubliclyAccessible: false
+      DBSubnetGroupName: !Ref DbSubnets
+      VPCSecurityGroups: [!Ref DbSg]
+      BackupRetentionPeriod: 7
+      AutoMinorVersionUpgrade: true
+  ResultsQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub '${AWS::StackName}-results'
+      VisibilityTimeout: 60
+      MessageRetentionPeriod: 3600
+      SqsManagedSseEnabled: true
+  McpServerKey:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Description: Shared secret between the MCP gateway and the MCP servers
+      GenerateSecretString: { PasswordLength: 48, ExcludePunctuation: true }
+
+  # ---------------------------------------------------------------- compute ----------------------------
+  Cluster:
+    Type: AWS::ECS::Cluster
+    Properties:
+      ClusterSettings: [{ Name: containerInsights, Value: disabled }]
+  Namespace:
+    Type: AWS::ServiceDiscovery::PrivateDnsNamespace
+    Properties: { Name: !Sub '${AWS::StackName}.internal', Vpc: !Ref Vpc }
+  Logs:
+    Type: AWS::Logs::LogGroup
+    Properties: { LogGroupName: !Sub '/tutor/${AWS::StackName}', RetentionInDays: 14 }
+
+  ExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement: [{ Effect: Allow, Principal: { Service: ecs-tasks.amazonaws.com }, Action: 'sts:AssumeRole' }]
+      ManagedPolicyArns: ['arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy']
+      Policies:
+        - PolicyName: read-secrets
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: [!Ref OpenAiSecretArn, !Ref StudentKeySecretArn, !Ref StsKeysSecretArn, !Ref McpServerKey, !GetAtt Database.MasterUserSecret.SecretArn]
+  # The server gateway may create per-session queues and start or stop agent tasks, nothing wider.
+  ServerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement: [{ Effect: Allow, Principal: { Service: ecs-tasks.amazonaws.com }, Action: 'sts:AssumeRole' }]
+      Policies:
+        - PolicyName: queues-and-agent-tasks
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: ['sqs:CreateQueue', 'sqs:DeleteQueue', 'sqs:SendMessage', 'sqs:TagQueue', 'sqs:GetQueueUrl', 'sqs:SetQueueAttributes']
+                Resource: !Sub 'arn:aws:sqs:${AWS::Region}:${AWS::AccountId}:${AWS::StackName}-sess-*'
+              - Effect: Allow
+                Action: ['sqs:ReceiveMessage', 'sqs:DeleteMessage']
+                Resource: !GetAtt ResultsQueue.Arn
+              - Effect: Allow
+                Action: ['ecs:RunTask']
+                Resource: !Sub 'arn:aws:ecs:${AWS::Region}:${AWS::AccountId}:task-definition/${AWS::StackName}-agent:*'
+                Condition: { ArnEquals: { 'ecs:cluster': !GetAtt Cluster.Arn } }
+              - Effect: Allow
+                Action: ['ecs:StopTask', 'ecs:TagResource']
+                Resource: !Sub 'arn:aws:ecs:${AWS::Region}:${AWS::AccountId}:task/${Cluster}/*'
+              - Effect: Allow
+                Action: iam:PassRole
+                Resource: [!GetAtt AgentRole.Arn, !GetAtt ExecutionRole.Arn]
+                Condition: { StringEquals: { 'iam:PassedToService': ecs-tasks.amazonaws.com } }
+  # An agent container can read session queues and write results. It cannot reach the database, the
+  # provider key or any other AWS service.
+  AgentRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement: [{ Effect: Allow, Principal: { Service: ecs-tasks.amazonaws.com }, Action: 'sts:AssumeRole' }]
+      Policies:
+        - PolicyName: session-queue-and-results
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: ['sqs:ReceiveMessage', 'sqs:DeleteMessage']
+                Resource: !Sub 'arn:aws:sqs:${AWS::Region}:${AWS::AccountId}:${AWS::StackName}-sess-*'
+              - Effect: Allow
+                Action: sqs:SendMessage
+                Resource: !GetAtt ResultsQueue.Arn
+  NoAwsAccessRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement: [{ Effect: Allow, Principal: { Service: ecs-tasks.amazonaws.com }, Action: 'sts:AssumeRole' }]
+
+  # Agent session task: started on demand by the server gateway, one per session, never as a service.
+  AgentTask:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: !Sub '${AWS::StackName}-agent'
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      Cpu: '256'
+      Memory: '512'
+      ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+      TaskRoleArn: !GetAtt AgentRole.Arn
+      ContainerDefinitions:
+        - Name: agent
+          Image: !Ref ImageUri
+          Command: [node, agent/main.mjs]
+          ReadonlyRootFilesystem: true
+          Environment:
+            - { Name: AWS_REGION, Value: !Ref 'AWS::Region' }
+          LogConfiguration:
+            LogDriver: awslogs
+            Options: { awslogs-group: !Ref Logs, awslogs-region: !Ref 'AWS::Region', awslogs-stream-prefix: agent }
+
+  ServerTask:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: !Sub '${AWS::StackName}-server-gateway'
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      Cpu: '256'
+      Memory: '512'
+      ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+      TaskRoleArn: !GetAtt ServerRole.Arn
+      ContainerDefinitions:
+        - Name: app
+          Image: !Ref ImageUri
+          Command: [node, server-gateway/server.mjs]
+          PortMappings: [{ ContainerPort: 8080 }, { ContainerPort: 8081 }]
+          Environment:
+            - { Name: APP_VERSION, Value: !Ref AppVersion }
+            - { Name: AWS_REGION, Value: !Ref 'AWS::Region' }
+            - { Name: LAUNCHER, Value: ecs }
+            - { Name: ECS_CLUSTER, Value: !Ref Cluster }
+            - { Name: AGENT_TASK_DEFINITION, Value: !Ref AgentTask }
+            - { Name: AGENT_SUBNETS, Value: !Join [',', [!Ref PublicA, !Ref PublicB]] }
+            - { Name: AGENT_SECURITY_GROUPS, Value: !Ref AgentSg }
+            - { Name: QUEUE_PREFIX, Value: !Ref 'AWS::StackName' }
+            - { Name: RESULTS_QUEUE_URL, Value: !Ref ResultsQueue }
+            - { Name: SERVER_INTERNAL_URL, Value: !Sub 'http://server-gateway.${AWS::StackName}.internal:8081' }
+            - { Name: LLM_GATEWAY_URL, Value: !Sub 'http://llm-gateway.${AWS::StackName}.internal:8082' }
+            - { Name: MCP_GATEWAY_URL, Value: !Sub 'http://mcp-gateway.${AWS::StackName}.internal:8083' }
+            - { Name: AGENT_MODEL, Value: !Ref AgentModel }
+            - { Name: JUDGE_MODEL, Value: !Ref JudgeModel }
+            - { Name: MAX_ACTIVE_CONTAINERS_PER_STUDENT, Value: !Ref MaxActiveContainersPerStudent }
+            - !If [HasEmailList, { Name: STUDENT_EMAILS, Value: !Ref StudentEmails }, !Ref 'AWS::NoValue']
+            - { Name: DB_HOST, Value: !GetAtt Database.Endpoint.Address }
+            - { Name: DB_NAME, Value: tutor }
+            - { Name: DB_USER, Value: tutor }
+            - { Name: DATABASE_SSL, Value: require }
+          Secrets:
+            - { Name: DB_PASSWORD, ValueFrom: !Sub '${Database.MasterUserSecret.SecretArn}:password::' }
+            - { Name: STUDENT_API_KEY, ValueFrom: !Ref StudentKeySecretArn }
+            - { Name: STS_PRIVATE_KEY, ValueFrom: !Sub '${StsKeysSecretArn}:private::' }
+            - { Name: STS_PUBLIC_KEY, ValueFrom: !Sub '${StsKeysSecretArn}:public::' }
+          LogConfiguration:
+            LogDriver: awslogs
+            Options: { awslogs-group: !Ref Logs, awslogs-region: !Ref 'AWS::Region', awslogs-stream-prefix: server-gateway }
+  LlmTask:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: !Sub '${AWS::StackName}-llm-gateway'
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      Cpu: '256'
+      Memory: '512'
+      ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+      TaskRoleArn: !GetAtt NoAwsAccessRole.Arn
+      ContainerDefinitions:
+        - Name: app
+          Image: !Ref ImageUri
+          Command: [node, llm-gateway/server.mjs]
+          ReadonlyRootFilesystem: true
+          PortMappings: [{ ContainerPort: 8082 }]
+          Environment:
+            - { Name: AGENT_MODEL, Value: !Ref AgentModel }
+            - { Name: JUDGE_MODEL, Value: !Ref JudgeModel }
+            - { Name: GUARD_MODEL, Value: !Ref JudgeModel }
+          Secrets:
+            - { Name: OPENAI_API_KEY, ValueFrom: !Ref OpenAiSecretArn }
+            - { Name: STS_PUBLIC_KEY, ValueFrom: !Sub '${StsKeysSecretArn}:public::' }
+          LogConfiguration:
+            LogDriver: awslogs
+            Options: { awslogs-group: !Ref Logs, awslogs-region: !Ref 'AWS::Region', awslogs-stream-prefix: llm-gateway }
+  McpGatewayTask:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: !Sub '${AWS::StackName}-mcp-gateway'
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      Cpu: '256'
+      Memory: '512'
+      ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+      TaskRoleArn: !GetAtt NoAwsAccessRole.Arn
+      ContainerDefinitions:
+        - Name: app
+          Image: !Ref ImageUri
+          Command: [node, mcp-gateway/server.mjs]
+          ReadonlyRootFilesystem: true
+          PortMappings: [{ ContainerPort: 8083 }]
+          Environment:
+            - { Name: REGISTRY_PUBLIC_KEY, Value: !Ref RegistryPublicKey }
+            - { Name: MCP_SERVER_URL_COURSE, Value: !Sub 'http://course-mcp.${AWS::StackName}.internal:8091/mcp' }
+            - { Name: MCP_SERVER_URL_PAPERS, Value: !Sub 'http://papers-mcp.${AWS::StackName}.internal:8092/mcp' }
+            - { Name: DB_HOST, Value: !GetAtt Database.Endpoint.Address }
+            - { Name: DB_NAME, Value: tutor }
+            - { Name: DB_USER, Value: tutor }
+            - { Name: DATABASE_SSL, Value: require }
+          Secrets:
+            - { Name: DB_PASSWORD, ValueFrom: !Sub '${Database.MasterUserSecret.SecretArn}:password::' }
+            - { Name: STS_PUBLIC_KEY, ValueFrom: !Sub '${StsKeysSecretArn}:public::' }
+            - { Name: MCP_SERVER_KEY, ValueFrom: !Ref McpServerKey }
+          LogConfiguration:
+            LogDriver: awslogs
+            Options: { awslogs-group: !Ref Logs, awslogs-region: !Ref 'AWS::Region', awslogs-stream-prefix: mcp-gateway }
+  CourseTask:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: !Sub '${AWS::StackName}-course-mcp'
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      Cpu: '256'
+      Memory: '512'
+      ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+      TaskRoleArn: !GetAtt NoAwsAccessRole.Arn
+      ContainerDefinitions:
+        - Name: app
+          Image: !Ref ImageUri
+          Command: [node, mcp-servers/course.mjs]
+          ReadonlyRootFilesystem: true
+          PortMappings: [{ ContainerPort: 8091 }]
+          Environment:
+            - { Name: PORT, Value: '8091' }
+            - { Name: DB_HOST, Value: !GetAtt Database.Endpoint.Address }
+            - { Name: DB_NAME, Value: tutor }
+            - { Name: DB_USER, Value: tutor }
+            - { Name: DATABASE_SSL, Value: require }
+          Secrets:
+            - { Name: DB_PASSWORD, ValueFrom: !Sub '${Database.MasterUserSecret.SecretArn}:password::' }
+            - { Name: MCP_SERVER_KEY, ValueFrom: !Ref McpServerKey }
+          LogConfiguration:
+            LogDriver: awslogs
+            Options: { awslogs-group: !Ref Logs, awslogs-region: !Ref 'AWS::Region', awslogs-stream-prefix: course-mcp }
+  PapersTask:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: !Sub '${AWS::StackName}-papers-mcp'
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      Cpu: '256'
+      Memory: '512'
+      ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+      TaskRoleArn: !GetAtt NoAwsAccessRole.Arn
+      ContainerDefinitions:
+        - Name: app
+          Image: !Ref ImageUri
+          Command: [node, mcp-servers/papers.mjs]
+          ReadonlyRootFilesystem: true
+          PortMappings: [{ ContainerPort: 8092 }]
+          Environment:
+            - { Name: PORT, Value: '8092' }
+          Secrets:
+            - { Name: MCP_SERVER_KEY, ValueFrom: !Ref McpServerKey }
+          LogConfiguration:
+            LogDriver: awslogs
+            Options: { awslogs-group: !Ref Logs, awslogs-region: !Ref 'AWS::Region', awslogs-stream-prefix: papers-mcp }
+
+  # Internal names: <service>.<stack>.internal
+  ServerDiscovery:
+    Type: AWS::ServiceDiscovery::Service
+    Properties: { Name: server-gateway, NamespaceId: !Ref Namespace, DnsConfig: { DnsRecords: [{ Type: A, TTL: 10 }] }, HealthCheckCustomConfig: { FailureThreshold: 1 } }
+  LlmDiscovery:
+    Type: AWS::ServiceDiscovery::Service
+    Properties: { Name: llm-gateway, NamespaceId: !Ref Namespace, DnsConfig: { DnsRecords: [{ Type: A, TTL: 10 }] }, HealthCheckCustomConfig: { FailureThreshold: 1 } }
+  McpGatewayDiscovery:
+    Type: AWS::ServiceDiscovery::Service
+    Properties: { Name: mcp-gateway, NamespaceId: !Ref Namespace, DnsConfig: { DnsRecords: [{ Type: A, TTL: 10 }] }, HealthCheckCustomConfig: { FailureThreshold: 1 } }
+  CourseDiscovery:
+    Type: AWS::ServiceDiscovery::Service
+    Properties: { Name: course-mcp, NamespaceId: !Ref Namespace, DnsConfig: { DnsRecords: [{ Type: A, TTL: 10 }] }, HealthCheckCustomConfig: { FailureThreshold: 1 } }
+  PapersDiscovery:
+    Type: AWS::ServiceDiscovery::Service
+    Properties: { Name: papers-mcp, NamespaceId: !Ref Namespace, DnsConfig: { DnsRecords: [{ Type: A, TTL: 10 }] }, HealthCheckCustomConfig: { FailureThreshold: 1 } }
+
+  # Gateways are stateless, so each can run more than one copy; one each is enough for a class.
+  # The circuit breaker rolls a service back by itself if the new version cannot start.
+  ServerService:
+    Type: AWS::ECS::Service
+    DependsOn: [HttpListener, PublicDefaultRoute]
+    Properties:
+      Cluster: !Ref Cluster
+      TaskDefinition: !Ref ServerTask
+      DesiredCount: 1
+      LaunchType: FARGATE
+      HealthCheckGracePeriodSeconds: 60
+      DeploymentConfiguration: { MinimumHealthyPercent: 100, MaximumPercent: 200, DeploymentCircuitBreaker: { Enable: true, Rollback: true } }
+      NetworkConfiguration: { AwsvpcConfiguration: { AssignPublicIp: ENABLED, Subnets: [!Ref PublicA, !Ref PublicB], SecurityGroups: [!Ref ServerSg] } }
+      LoadBalancers: [{ ContainerName: app, ContainerPort: 8080, TargetGroupArn: !Ref TargetGroup }]
+      ServiceRegistries: [{ RegistryArn: !GetAtt ServerDiscovery.Arn }]
+  LlmService:
+    Type: AWS::ECS::Service
+    DependsOn: PublicDefaultRoute
+    Properties:
+      Cluster: !Ref Cluster
+      TaskDefinition: !Ref LlmTask
+      DesiredCount: 1
+      LaunchType: FARGATE
+      DeploymentConfiguration: { MinimumHealthyPercent: 100, MaximumPercent: 200, DeploymentCircuitBreaker: { Enable: true, Rollback: true } }
+      NetworkConfiguration: { AwsvpcConfiguration: { AssignPublicIp: ENABLED, Subnets: [!Ref PublicA, !Ref PublicB], SecurityGroups: [!Ref LlmSg] } }
+      ServiceRegistries: [{ RegistryArn: !GetAtt LlmDiscovery.Arn }]
+  McpGatewayService:
+    Type: AWS::ECS::Service
+    DependsOn: [PublicDefaultRoute, ServerService]
+    Properties:
+      Cluster: !Ref Cluster
+      TaskDefinition: !Ref McpGatewayTask
+      DesiredCount: 1
+      LaunchType: FARGATE
+      DeploymentConfiguration: { MinimumHealthyPercent: 100, MaximumPercent: 200, DeploymentCircuitBreaker: { Enable: true, Rollback: true } }
+      NetworkConfiguration: { AwsvpcConfiguration: { AssignPublicIp: ENABLED, Subnets: [!Ref PublicA, !Ref PublicB], SecurityGroups: [!Ref McpGatewaySg] } }
+      ServiceRegistries: [{ RegistryArn: !GetAtt McpGatewayDiscovery.Arn }]
+  CourseService:
+    Type: AWS::ECS::Service
+    DependsOn: [PublicDefaultRoute, ServerService]
+    Properties:
+      Cluster: !Ref Cluster
+      TaskDefinition: !Ref CourseTask
+      DesiredCount: 1
+      LaunchType: FARGATE
+      DeploymentConfiguration: { MinimumHealthyPercent: 100, MaximumPercent: 200, DeploymentCircuitBreaker: { Enable: true, Rollback: true } }
+      NetworkConfiguration: { AwsvpcConfiguration: { AssignPublicIp: ENABLED, Subnets: [!Ref PublicA, !Ref PublicB], SecurityGroups: [!Ref McpServersSg] } }
+      ServiceRegistries: [{ RegistryArn: !GetAtt CourseDiscovery.Arn }]
+  PapersService:
+    Type: AWS::ECS::Service
+    DependsOn: PublicDefaultRoute
+    Properties:
+      Cluster: !Ref Cluster
+      TaskDefinition: !Ref PapersTask
+      DesiredCount: 1
+      LaunchType: FARGATE
+      DeploymentConfiguration: { MinimumHealthyPercent: 100, MaximumPercent: 200, DeploymentCircuitBreaker: { Enable: true, Rollback: true } }
+      NetworkConfiguration: { AwsvpcConfiguration: { AssignPublicIp: ENABLED, Subnets: [!Ref PublicA, !Ref PublicB], SecurityGroups: [!Ref McpServersSg] } }
+      ServiceRegistries: [{ RegistryArn: !GetAtt PapersDiscovery.Arn }]
+
+  # ---------------------------------------------------------------- front door -------------------------
+  LoadBalancer:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    DependsOn: IgwAttach
+    Properties:
+      Scheme: internet-facing
+      Type: application
+      Subnets: [!Ref PublicA, !Ref PublicB]
+      SecurityGroups: [!Ref AlbSg]
+      LoadBalancerAttributes: [{ Key: idle_timeout.timeout_seconds, Value: '75' }]
+  TargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      VpcId: !Ref Vpc
+      TargetType: ip
+      Protocol: HTTP
+      Port: 8080
+      HealthCheckPath: /health
+      HealthCheckIntervalSeconds: 15
+      HealthyThresholdCount: 2
+      TargetGroupAttributes: [{ Key: deregistration_delay.timeout_seconds, Value: '30' }]
+  HttpListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref LoadBalancer
+      Port: 80
+      Protocol: HTTP
+      DefaultActions: [{ Type: forward, TargetGroupArn: !Ref TargetGroup }]
+  # HTTPS for students without owning a domain: CloudFront's own certificate, nothing cached.
+  Distribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        Comment: !Sub '${AWS::StackName} tutor API'
+        HttpVersion: http2
+        PriceClass: PriceClass_200
+        Origins:
+          - Id: alb
+            DomainName: !GetAtt LoadBalancer.DNSName
+            CustomOriginConfig: { OriginProtocolPolicy: http-only, HTTPPort: 80, OriginReadTimeout: 60, OriginKeepaliveTimeout: 60 }
+        DefaultCacheBehavior:
+          TargetOriginId: alb
+          ViewerProtocolPolicy: https-only
+          AllowedMethods: [GET, HEAD, OPTIONS, PUT, PATCH, POST, DELETE]
+          CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad          # managed CachingDisabled
+          OriginRequestPolicyId: 216adef6-5c7f-47e4-b989-5492eafa07d3  # managed AllViewer
+          Compress: true
+
+Outputs:
+  ApiUrl:
+    Description: The lab URL students connect to
+    Value: !Sub 'https://${Distribution.DomainName}'
+  ImageUri:
+    Value: !Ref ImageUri
+  AppVersion:
+    Value: !Ref AppVersion
+  Cluster:
+    Value: !Ref Cluster
+  LogGroup:
+    Value: !Ref Logs
