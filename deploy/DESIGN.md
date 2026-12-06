@@ -4,9 +4,8 @@ The lesson tutor from this lab, deployed the way the "Production-grade AI system
 a server gateway, a queue, one container per session, one LLM gateway, one MCP gateway, Postgres as the
 record. Every candidate passes deterministic checks and OpenAI Decisions judging before production deployment.
 
-Status on 6 December 2026: built and tested on one machine (42 tests, whole system running with stand-ins
-for the AWS-managed parts and a scripted model). **Not yet deployed to AWS and not yet run against the real
-model.** See "What is not done".
+Status on 6 December 2026: deployed on AWS (ap-south-1) at https://d35qpnbb90vvje.cloudfront.net and
+released through the pipeline with the real model. See "What is not done" for what is still open.
 
 ## The picture
 
@@ -166,6 +165,22 @@ Gates remain in `deploy/evals/gates.json`; the change in ordering does not relax
 rubric accepts supporting implementation evidence, such as Faiss indexes for RAG. It still requires SME
 calibration; the two regression checks are not full calibration.
 
+## Who can deploy
+
+| Push to | Who | Goes to | Evals |
+|---|---|---|---|
+| `main` | the instructor only (branch rule) | the class stack, `aiengg-tutor` | all questions |
+| `feature/**` | any student with push access to the repository | the shared dev stack, `aiengg-tutor-dev` | a tenth of the questions, main's gates |
+
+A student needs no AWS account and no keys. The AWS role does not trust a branch or a person: it trusts one
+file, `.github/workflows/deploy-pipeline.yml`, as it stands on `main` (the `job_workflow_ref` claim of GitHub's
+OIDC token). A branch can change the code that is built and evaluated. It cannot change the pipeline's steps,
+the infrastructure template, the registry's public key or the gates: those are taken from `main`, and an
+edited workflow on a branch is not given AWS access. The dev stack is removed every night.
+
+What this does not protect: the provider key is a repository secret that the eval jobs need, so anyone with
+push access can read it from a workflow of their own. Use a key with a small balance for the class.
+
 ## AWS resources (`deploy/infra/stack.yaml`)
 
 Own VPC (`10.42.0.0/16`), nothing shared with other systems in the account. Fargate in public subnets with
@@ -186,9 +201,6 @@ repository's `main`, a CloudFormation role, and three secrets (provider key, stu
 
 ## What is not done
 
-- **Not deployed, not run against the real model.** The AWS template passes the linter but has never been
-  applied. `gpt-6-luna` tool calling and the Decisions guard have only been exercised against a scripted
-  stand-in. Expect fixes on first deployment.
 - **Response streaming** (chapter step 9). The student long-polls instead.
 - **Semantic cache** in the server gateway.
 - **A queue in front of the LLM gateway.** It is a synchronous HTTP service with a bounded worker pool.
