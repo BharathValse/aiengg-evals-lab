@@ -2,20 +2,9 @@
 # A failed gate puts the previous version back.
 name: Deploy tutor to AWS
 
+# Manual start only until the one-time AWS setup exists (deploy/infra/github-oidc.yaml, secrets, repository
+# variables). Then restore the push trigger on main so every deployment runs the evals.
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'deploy/**'
-      - 'tools/decisions.mjs'
-      - 'tools/paper-search.mjs'
-      - 'tools/checks.mjs'
-      - 'tools/judge.mjs'
-      - 'prompts/tutor-deployed.txt'
-      - 'samples/sanitized-source-cards.json'
-      - 'samples/benchmark.draft.json'
-      - 'config/judge-questions.json'
-      - '.github/workflows/deploy-tutor.yml'
   workflow_dispatch:
 
 permissions:

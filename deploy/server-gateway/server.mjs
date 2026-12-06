@@ -20,13 +20,19 @@ const LIVE = "('starting','active')", OPEN = "('queued','running')", DONE = new 
 const REFUSAL = 'I can\'t help with that request. Ask me about AI engineering, system design or programming and I\'ll gladly help.';
 const ESCALATED = 'I\'m not sure I should answer this one, so I\'ve passed it to an instructor to review.';
 
-export function createServerGateway({ pool, queue, launcher, privateKey, publicKey, studentKey, resultsQueueUrl, queuePrefix = 'tutor', llmUrl = urls().llmGateway, agentScopes = (process.env.AGENT_MCP_SCOPES ?? 'mcp:course.search_sources,mcp:course.save_note,mcp:papers.search_papers').split(','), allowedEmails = null, config = limits(), version = process.env.APP_VERSION ?? 'dev' }) {
+export function createServerGateway({ pool, queue, launcher, privateKey, publicKey, studentKey, studentKeySha256, resultsQueueUrl, queuePrefix = 'tutor', llmUrl = urls().llmGateway, agentScopes = (process.env.AGENT_MCP_SCOPES ?? 'mcp:course.search_sources,mcp:course.save_note,mcp:papers.search_papers').split(','), allowedEmails = null, config = limits(), version = process.env.APP_VERSION ?? 'dev' }) {
+  const studentKeyHash = studentKeySha256 ? Buffer.from(studentKeySha256, 'hex') : null;
+  if (studentKeyHash && studentKeyHash.length !== 32) throw new Error('STUDENT_API_KEY_SHA256 must be 64 hex characters');
+  if (!studentKeyHash && !studentKey) throw new Error('Set STUDENT_API_KEY_SHA256 or STUDENT_API_KEY');
   if (config.tokenTtlSeconds <= config.taskTimeoutSeconds) throw new Error('TOKEN_TTL_SECONDS must exceed TASK_TIMEOUT_SECONDS');
   const token = (claims, ttl = config.tokenTtlSeconds) => mint(privateKey, { iss: 'tutor-sts', ...claims }, ttl);
 
   // ---- who is calling ----------------------------------------------------------------------------------
   async function student(req) {
-    if (!sameSecret(bearer(req), studentKey)) throw fail(401, 'Enter the shared student API key', 'bad_key');
+    // The deployment holds only the SHA-256 of the shared key, so the key itself is never stored in AWS.
+    const given = bearer(req);
+    const keyOk = studentKeyHash ? typeof given === 'string' && timingSafeEqual(hash(given), studentKeyHash) : sameSecret(given, studentKey);
+    if (!keyOk) throw fail(401, 'Enter the shared student API key', 'bad_key');
     const email = String(req.headers['x-student-email'] ?? '').trim().toLowerCase();
     if (!validEmail(email)) throw fail(400, 'Send your email in the X-Student-Email header (run: node tools/lab.mjs connect)', 'email_required');
     if (allowedEmails && !allowedEmails.has(email)) throw fail(403, 'This email is not on the class list', 'email_not_allowed');
@@ -244,7 +250,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     ? await ecsLauncher({ cluster: required('ECS_CLUSTER'), taskDefinition: required('AGENT_TASK_DEFINITION'), subnets: required('AGENT_SUBNETS').split(','), securityGroups: required('AGENT_SECURITY_GROUPS').split(',') })
     : localLauncher();
   const emails = process.env.STUDENT_EMAILS ? new Set(process.env.STUDENT_EMAILS.toLowerCase().split(',').map(s => s.trim()).filter(Boolean)) : null;
-  const gateway = createServerGateway({ pool, queue: sqs(), launcher, privateKey: required('STS_PRIVATE_KEY'), publicKey: required('STS_PUBLIC_KEY'), studentKey: required('STUDENT_API_KEY'), resultsQueueUrl: required('RESULTS_QUEUE_URL'), queuePrefix: process.env.QUEUE_PREFIX ?? 'tutor', allowedEmails: emails });
+  const gateway = createServerGateway({ pool, queue: sqs(), launcher, privateKey: required('STS_PRIVATE_KEY'), publicKey: required('STS_PUBLIC_KEY'), studentKey: process.env.STUDENT_API_KEY, studentKeySha256: process.env.STUDENT_API_KEY_SHA256, resultsQueueUrl: required('RESULTS_QUEUE_URL'), queuePrefix: process.env.QUEUE_PREFIX ?? 'tutor', allowedEmails: emails });
   await listen(gateway.publicServer, Number(process.env.PORT ?? 8080));
   await listen(gateway.internalServer, Number(process.env.INTERNAL_PORT ?? 8081));
   gateway.start();

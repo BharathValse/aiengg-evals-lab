@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 // Starts the whole system on one machine, wired exactly as on AWS but with stand-ins for the managed parts:
 // embedded Postgres for RDS, local/fake-sqs.mjs for SQS, a child process per session for a Fargate task and,
 // when no provider key is given, local/fake-openai.mjs for the model.
@@ -65,7 +66,7 @@ export async function startStack({ providerKey = process.env.OPENAI_API_KEY, stu
   closers.push(() => down(mcpGateway), () => down(llmGateway));
 
   const launcher = localLauncher();
-  const gateway = createServerGateway({ pool, queue, launcher, privateKey: sts.privateKey, publicKey: sts.publicKey, studentKey, resultsQueueUrl, llmUrl: `http://127.0.0.1:${llmPort}`, config, version: 'local' });
+  const gateway = createServerGateway({ pool, queue, launcher, privateKey: sts.privateKey, publicKey: sts.publicKey, studentKeySha256: createHash('sha256').update(studentKey).digest('hex'), resultsQueueUrl, llmUrl: `http://127.0.0.1:${llmPort}`, config, version: 'local' });
   const internalPort = await up(gateway.internalServer);
   // What an agent container is told about the world (see launcher.mjs: it gets nothing else).
   Object.assign(process.env, { SERVER_INTERNAL_URL: `http://127.0.0.1:${internalPort}`, LLM_GATEWAY_URL: `http://127.0.0.1:${llmPort}`, MCP_GATEWAY_URL: `http://127.0.0.1:${mcpPort}`, RESULTS_QUEUE_URL: resultsQueueUrl, APP_VERSION: 'local' });
