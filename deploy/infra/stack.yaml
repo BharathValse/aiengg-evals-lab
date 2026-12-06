@@ -175,11 +175,13 @@ Resources:
   DbSecret:
     Type: AWS::SecretsManager::Secret
     Properties:
+      Name: !Sub '${AWS::StackName}/db'   # named under the stack: the CloudFormation role may touch only such secrets
       Description: Postgres master password for the tutor database
       GenerateSecretString: { SecretStringTemplate: '{"username":"tutor"}', GenerateStringKey: password, PasswordLength: 32, ExcludePunctuation: true }
   McpServerKey:
     Type: AWS::SecretsManager::Secret
     Properties:
+      Name: !Sub '${AWS::StackName}/mcp-server-key'
       Description: Shared secret between the MCP gateway and the MCP servers
       GenerateSecretString: { PasswordLength: 48, ExcludePunctuation: true }
 
