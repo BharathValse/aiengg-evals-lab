@@ -80,6 +80,12 @@ jobs:
             docker push "$IMAGE"
           fi
           echo "uri=$IMAGE" >> "$GITHUB_OUTPUT"
+      - name: Copy the provider key into Secrets Manager
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          if [ -z "$OPENAI_API_KEY" ]; then echo "::error::Repository secret OPENAI_API_KEY is not set."; exit 1; fi
+          aws secretsmanager put-secret-value --secret-id "${{ vars.OPENAI_SECRET_ARN }}" --secret-string "$OPENAI_API_KEY" >/dev/null
       - name: Deploy the stack
         run: |
           # A first creation that failed leaves a stack that cannot be updated; remove it and start clean.
