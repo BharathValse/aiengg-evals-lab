@@ -7,3 +7,7 @@ live-results
 **/*.private.json
 config/database.connection.local.json
 config/student.connection.local.json
+deploy/node_modules
+deploy/private-data
+deploy/eval-output
+deploy/tests
