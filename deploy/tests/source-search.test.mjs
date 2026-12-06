@@ -36,3 +36,17 @@ test('search works with new source cards and treats plural words consistently', 
   assert.deepEqual(lookup('solar battery panels', 3).map(c => c.id), ['a']);
   assert.deepEqual(createSourceSearch([])('solar battery'), []);
 });
+
+test('topic search terms let everyday wording find the card that covers it', () => {
+  assert.ok(search('if everything is in the cache why keep a database').map(c => c.id).includes('S07'));
+  assert.ok(search('vector compression with product quantization').map(c => c.id).includes('S04'));
+});
+
+test('word forms meet: compression, compresses and compress match each other', () => {
+  const lookup = createSourceSearch([{ id: 'z', title: 'Zip', text: 'Zip compresses files.' }], {});
+  assert.deepEqual(lookup('file compression').map(c => c.id), ['z']);
+});
+
+test('search terms are only searched, never returned as evidence', () => {
+  for (const card of search('redis durability database', 5)) assert.equal(JSON.stringify(card), JSON.stringify(cards.find(c => c.id === card.id)));
+});
