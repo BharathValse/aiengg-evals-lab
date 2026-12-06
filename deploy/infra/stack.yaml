@@ -317,6 +317,7 @@ Resources:
             - { Name: MCP_GATEWAY_URL, Value: !Sub 'http://mcp-gateway.${AWS::StackName}.internal:8083' }
             - { Name: AGENT_MODEL, Value: !Ref AgentModel }
             - { Name: JUDGE_MODEL, Value: !Ref JudgeModel }
+            - { Name: MAX_STUDENTS, Value: '100' }
             - { Name: STUDENT_API_KEY_SHA256, Value: !Ref StudentKeySha256 }
             - { Name: MAX_ACTIVE_CONTAINERS_PER_STUDENT, Value: !Ref MaxActiveContainersPerStudent }
             - !If [HasEmailList, { Name: STUDENT_EMAILS, Value: !Ref StudentEmails }, !Ref 'AWS::NoValue']

@@ -38,7 +38,9 @@ export function createServerGateway({ pool, queue, launcher, privateKey, publicK
     if (allowedEmails && !allowedEmails.has(email)) throw fail(403, 'This email is not on the class list', 'email_not_allowed');
     const id = studentIdFor(email);
     // First sight of an email registers the student. Simultaneous first requests must not collide.
-    await pool.query('INSERT INTO students (id, email) VALUES ($1,$2) ON CONFLICT DO NOTHING', [id, email]);
+    // New accounts stop at the class size; students already registered are never locked out.
+    await pool.query('INSERT INTO students (id, email) SELECT $1, $2 WHERE (SELECT count(*) FROM students) < $3 ON CONFLICT DO NOTHING', [id, email, config.maxStudents]);
+    if (!(await pool.query('SELECT 1 FROM students WHERE id = $1', [id])).rowCount) throw fail(403, `The class is full (${config.maxStudents} student accounts)`, 'class_full');
     return { id, email };
   }
 
@@ -140,6 +142,12 @@ export function createServerGateway({ pool, queue, launcher, privateKey, publicK
       const made = await createSession(who).catch(async e => { if (e.code === 'container_limit' && await liveSession(who)) return null; throw e; });
       session = await liveSession(who, made?.session_id);
     }
+    // A session picked up while another request is still creating it has no queue yet: wait for it.
+    for (let waited = 0; session && !session.queue_url && waited < 15000; waited += 200) {
+      await new Promise(resolve => setTimeout(resolve, 200));
+      session = await liveSession(who, session.id);
+    }
+    if (!session?.queue_url) throw fail(503, 'Your container is still starting; try again in a few seconds', 'session_starting', { retryable: true, retryAfter: 5 });
     const id = `tsk_${randomUUID()}`;
     const deadline = (await pool.query("INSERT INTO tasks (id, session_id, student_id, query, status, deadline_at) VALUES ($1,$2,$3,$4,'queued', now() + make_interval(secs => $5)) RETURNING deadline_at", [id, session.id, who.id, query, config.taskTimeoutSeconds + (session.status === 'starting' ? config.sessionStartSeconds : 0)])).rows[0].deadline_at;
     await sendMessage(queue, session.queue_url, { task_id: id, session_id: session.id, query, deadline_at: deadline });

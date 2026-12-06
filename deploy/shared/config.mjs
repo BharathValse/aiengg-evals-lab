@@ -14,6 +14,7 @@ export const required = name => {
 export const limits = () => ({
   // The only rate limits in the system are on container creation.
   maxActiveContainersPerStudent: int('MAX_ACTIVE_CONTAINERS_PER_STUDENT', 2),
+  maxStudents: int('MAX_STUDENTS', 100),
   containerLaunchesPerStudent: int('CONTAINER_LAUNCHES_PER_STUDENT', 6),
   containerLaunchWindowSeconds: int('CONTAINER_LAUNCH_WINDOW_SECONDS', 600),
   containerLaunchesGlobalPerMinute: int('CONTAINER_LAUNCHES_GLOBAL_PER_MINUTE', 30),
