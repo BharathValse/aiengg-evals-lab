@@ -7,7 +7,7 @@ ADD --chmod=644 https://truststore.pki.rds.amazonaws.com/global/global-bundle.pe
 COPY deploy/package.json deploy/package-lock.json deploy/
 RUN cd deploy && npm ci --omit=dev --ignore-scripts && npm cache clean --force
 # Only what the services read at run time. No datasets, no eval answers, no local keys.
-COPY tools/decisions.mjs tools/paper-search.mjs tools/
+COPY tools/decisions.mjs tools/paper-search.mjs tools/checks.mjs tools/
 COPY prompts/tutor-deployed.txt prompts/
 COPY samples/sanitized-source-cards.json samples/
 COPY deploy/shared deploy/shared

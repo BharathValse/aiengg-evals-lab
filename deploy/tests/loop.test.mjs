@@ -63,6 +63,31 @@ test('citation guardrail: an answer without a link to retrieved material gets on
   assert.equal(result.guard.citation, 'revised'); assert.deepEqual(result.citations, [{ source_id: 'S01', url: 'https://arxiv.org/abs/2005.11401' }]);
 });
 
+const LINK = ' [RAG paper](https://arxiv.org/abs/2005.11401)';
+// n sentences; the last one carries the link, so the link is not counted as a sentence of its own.
+const long = n => Array.from({ length: n }, (_, i) => `Point ${i + 1} about retrieval${i === n - 1 ? LINK : ''}.`).join(' ');
+
+test('length guardrail: an answer over 20 sentences gets one rewrite, and the shorter one is kept', async () => {
+  let turns = 0;
+  const result = await runTask({ ...base, llm: async body => { turns++; if (turns === 1) return fn('course__search_sources'); if (turns === 2) return say(long(30)); assert.match(body.input.at(-1).content, /30 sentences/); return say(long(8)); }, tools: { list: async () => toolList, call: async () => found } });
+  assert.equal(turns, 3); assert.equal(result.guard.length, 'revised'); assert.equal(result.guard.sentences, 8);
+  assert.equal(result.guard.citation, 'passed'); assert.equal(result.citations.length, 1);
+});
+
+test('length guardrail: a rewrite that drops the citation or is still too long is not used', async () => {
+  for (const rewrite of ['Short, but no source.', long(25)]) {
+    let turns = 0;
+    const result = await runTask({ ...base, llm: async () => (++turns === 1 ? fn('course__search_sources') : turns === 2 ? say(long(30)) : say(rewrite)), tools: { list: async () => toolList, call: async () => found } });
+    assert.equal(result.guard.length, 'failed'); assert.equal(result.guard.sentences, 30); assert.equal(result.citations.length, 1);
+  }
+});
+
+test('length guardrail: an answer within the limit costs no extra model call', async () => {
+  let turns = 0;
+  const result = await runTask({ ...base, llm: async () => (++turns === 1 ? fn('course__search_sources') : say(long(20))), tools: { list: async () => toolList, call: async () => found } });
+  assert.equal(turns, 2); assert.equal(result.guard.length, 'passed'); assert.equal(result.guard.sentences, 20);
+});
+
 test('an invented link is reported, and never counted as a citation', async () => {
   let turns = 0;
   const result = await runTask({ ...base, llm: async () => (++turns === 1 ? fn('course__search_sources') : say('See [a blog](https://made-up.example.org/rag).')), tools: { list: async () => toolList, call: async () => found } });
