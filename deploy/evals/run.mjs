@@ -103,7 +103,9 @@ export async function runPipeline({ url, key, email, stage = 'all', out = 'deplo
     for (const r of results) log(`  ${r.passed ? 'PASS' : 'FAIL'}  ${r.gate.padEnd(24)} ${r.observed === null ? 'n/a' : (r.observed * 100).toFixed(0) + '%'}  (needs ${(r.required * 100).toFixed(0)}%)`);
   } else {
     runs = JSON.parse(await fs.readFile(path.join(outDir, 'deterministic-runs.json'), 'utf8'));
-    summary.deterministic = JSON.parse(await fs.readFile(path.join(outDir, 'summary.json'), 'utf8')).deterministic;
+    const previous = JSON.parse(await fs.readFile(path.join(outDir, 'summary.json'), 'utf8'));
+    if (previous.deployment !== summary.deployment) throw new Error('Deterministic answers belong to a different candidate version');
+    summary.deterministic = previous.deterministic;
   }
 
   // ---------------------------------------------------------------- stage 2: Decisions as the judge ------
